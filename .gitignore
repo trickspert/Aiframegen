@@ -8,3 +8,5 @@ android/app/.cxx/
 *.iml
 !dist/*.apk
 android/app/.cxx/
+build-win/
+!dist/*.exe

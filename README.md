@@ -1,12 +1,28 @@
 # Aero FrameGen
 
-Open-source frame generation (in-between frames) for games on Android, with Windows planned.
-It captures the game from outside, generates the frames on the GPU with Vulkan compute,
-and draws them in an overlay that touches pass through. It works with Roblox, Minecraft
-(PojavLauncher/Bedrock), Brawl Stars and any other game, and never injects into the game.
+Open-source frame generation (in-between frames) for games on Android and Windows.
+It captures the game from outside, generates the frames on the GPU (Vulkan compute on the
+phone, Direct3D 11 compute on PC), and draws them in an overlay that clicks and touches
+pass through. It works with Roblox, Minecraft (Java/Bedrock/PojavLauncher), Rocket League,
+Brawl Stars and any other game, and never injects into the game.
 
-* **APK:** [`dist/AeroFrameGen-0.3.0-arm64.apk`](dist/AeroFrameGen-0.3.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
-* **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md)
+* **APK:** [`dist/AeroFrameGen-0.4.0-arm64.apk`](dist/AeroFrameGen-0.4.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
+* **Windows .exe:** [`dist/AeroFrameGen-0.1.0-win64.exe`](dist/AeroFrameGen-0.1.0-win64.exe) (Windows 10 2004+ / 11, any DX11 GPU incl. integrated)
+* **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md) (phone), [`docs/PC_PLAN.md`](docs/PC_PLAN.md) (PC)
+
+## Use on the PC
+
+1. Run `AeroFrameGen-0.1.0-win64.exe` (no install; Windows SmartScreen may ask: *More info → Run anyway*).
+2. First time: click **Run self-test**. It checks the GPU engine against the reference and
+   benchmarks your graphics; the report is saved to `%LOCALAPPDATA%\AeroFrameGen\selftest.txt`.
+3. Set the game to **Borderless** or **Windowed** (not exclusive fullscreen) and your monitor to its
+   highest refresh rate. Frame generation helps when the monitor is faster than the game
+   (e.g. 60 fps game on a 120/144 Hz screen).
+4. Focus the game and press **Ctrl+Alt+F** (or pick it in the app and press the power button).
+   **Ctrl+Alt+G** pauses, **Ctrl+Alt+H** toggles the stats, Ctrl+Alt+F again stops.
+   A short magenta flash at start is the capture check.
+5. If it is too heavy for your GPU (stats show GPU ms close to the frame time), choose
+   Quality **Fast**.
 
 ## Use on the phone
 
@@ -66,6 +82,11 @@ cmake -S . -B build && cmake --build build -j
 
 # Android APK (Android SDK 36, NDK 28.2.13676358)
 cd android && ./gradlew assembleRelease
+
+# Windows .exe, cross-compiled from Linux (MinGW-w64, glslang, spirv-cross, python3)
+cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake -DAFG_BUILD_VULKAN=OFF -DAFG_BUILD_TESTS=OFF
+cmake --build build-win --target AeroFrameGen
+# The desktop build also runs the GPU tests on the HLSL the .exe ships: ./build/test_vk_hlsl
 ```
 
 ## Layout
@@ -75,6 +96,7 @@ core/      CPU reference algorithm + frame pacer (pure C++20, unit tested)
 shaders/   Vulkan compute shaders (bit-exact with core/)
 vk/        Vulkan engine shared by desktop tools and Android
 android/   APK: capture service, accessibility overlay, native presenter
+windows/   .exe: D3D11 engine, Desktop Duplication capture, DirectComposition overlay, UI, self-test
 tests/     CPU and GPU tests on analytic moving scenes
 tools/     afg_cli (offline interpolation of two images)
 docs/      design and roadmap
