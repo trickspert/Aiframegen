@@ -58,6 +58,11 @@ final class Engine {
             NativeBridge.nativeSetOptions(handle, Prefs.enabled(c), Prefs.tint(c), Prefs.refresh(c), Prefs.antiGhost(c));
     }
 
+    /** Live numbers for the app screen, or null when not running. */
+    static synchronized float[] metrics() {
+        return handle != 0 ? NativeBridge.nativeMetrics(handle) : null;
+    }
+
     static synchronized String stats() {
         return handle != 0 ? NativeBridge.nativeStats(handle) : "stopped";
     }

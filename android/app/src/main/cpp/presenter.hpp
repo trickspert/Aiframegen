@@ -34,6 +34,18 @@ struct Options {
     int anti_ghost = 0;      // 0 normal, 1 strong (show one frame instead of blending earlier)
 };
 
+// Rates over the interval since the caller's previous call (each caller keeps its own state).
+struct Metrics {
+    float game_fps = 0, out_fps = 0, panel_hz = 0, gen_pct = 0, real_pct = 0, pass_pct = 0, paused_pct = 0;
+    float ingest_ms = 0, lag_ms = 0, dup_per_s = 0, early_pct = 0, late_pct = 0, miss_pct = 0;
+    int lock = 0;
+    bool enabled = true, arrival = false, valid = false;
+};
+struct MetricsState {
+    int64_t t = 0;
+    uint64_t last[11] = {};
+};
+
 struct Counters {
     std::atomic<uint64_t> captured{0}, duplicates{0}, presented{0}, generated{0}, real{0}, ingest_us{0};
     // Why a refresh did not show a generated frame (diagnostics for the stats line).
@@ -48,6 +60,7 @@ public:
     bool set_output(ANativeWindow* win, std::string* err);  // nullptr detaches
     void set_options(const Options& o);
     std::string stats() const;
+    Metrics metrics(MetricsState& st) const;
     void shutdown();
 
 private:

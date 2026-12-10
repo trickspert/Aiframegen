@@ -16,6 +16,8 @@ final class NativeBridge {
     static native Surface nativeInputSurface(long handle);
     /** Attach the overlay surface (null detaches). */
     static native boolean nativeSetOutput(long handle, Surface surface);
+    /** See jni_bridge.cpp nMetrics for the layout. */
+    static native float[] nativeMetrics(long handle);
     static native void nativeSetOptions(long handle, boolean enabled, boolean debugTint, float refreshHz, int antiGhost);
     static native String nativeStats(long handle);
     static native void nativeDestroy(long handle);

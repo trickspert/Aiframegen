@@ -572,44 +572,50 @@ void Presenter::render_loop() {
     vkDeviceWaitIdle(dev_);
 }
 
-std::string Presenter::stats() const {
-    // Deltas since the previous call (one caller: the overlay, every 500 ms).
+Metrics Presenter::metrics(MetricsState& st) const {
     enum { Cap, Dup, Pres, Gen, Real, Pass, Paused, None, Early, Late, Miss, N };
-    static int64_t lastT = 0;
-    static uint64_t last[N] = {};
+    Metrics m;
     const int64_t t = now_ns();
-    const double dt = lastT ? double(t - lastT) * 1e-9 : 0;
+    const double dt = st.t ? double(t - st.t) * 1e-9 : 0;
     const uint64_t cur[N] = {c_.captured, c_.duplicates, c_.presented, c_.generated, c_.real, c_.passthrough,
                              c_.paused,   c_.none,       c_.early,     c_.starved,   c_.degraded};
     uint64_t d[N];
-    for (int i = 0; i < N; ++i) d[i] = cur[i] - last[i];
-    std::copy(cur, cur + N, last);
-    lastT = t;
-    if (dt <= 0.05) return "starting...";
-    double lat, interval, period;
-    int lock;
-    bool arrival, enabled;
+    for (int i = 0; i < N; ++i) d[i] = cur[i] - st.last[i];
+    std::copy(cur, cur + N, st.last);
+    st.t = t;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        lat = latencyEma_ * 1e-6;
-        interval = double(pacer_.interval_ns());
-        period = presentPeriodEma_;
-        lock = pacer_.lock_factor();
-        arrival = useArrivalTime_;
-        enabled = opt_.enabled;
+        m.lag_ms = float((latencyEma_ + double(pacer_.interval_ns())) * 1e-6);
+        m.panel_hz = presentPeriodEma_ > 0 ? float(1e9 / presentPeriodEma_) : 0.f;
+        m.lock = pacer_.lock_factor();
+        m.arrival = useArrivalTime_;
+        m.enabled = opt_.enabled;
     }
+    m.ingest_ms = float(double(c_.ingest_us.load()) / 1000.0);
+    if (dt <= 0.05) return m;
     const double pres = double(std::max<uint64_t>(d[Pres], 1));
-    auto pct = [&](uint64_t v) { return 100.0 * double(v) / pres; };
+    auto pct = [&](uint64_t v) { return float(100.0 * double(v) / pres); };
+    m.game_fps = float(double(d[Cap] - d[Dup]) / dt);
+    m.out_fps = float(double(d[Pres]) / dt);
+    m.dup_per_s = float(double(d[Dup]) / dt);
+    m.gen_pct = pct(d[Gen]), m.real_pct = pct(d[Real]), m.pass_pct = pct(d[Pass]), m.paused_pct = pct(d[Paused]);
+    m.early_pct = pct(d[Early]), m.late_pct = pct(d[Late]), m.miss_pct = pct(d[Miss]);
+    m.valid = true;
+    return m;
+}
+
+std::string Presenter::stats() const {
+    static MetricsState st;  // the overlay's own interval state
+    const Metrics m = metrics(st);
+    if (!m.valid) return "starting...";
     char buf[448];
     std::snprintf(buf, sizeof buf,
                   "%sgame %.0f fps | out %.0f fps (panel %.0f Hz) | x%d\n"
-                  "shown: gen %.0f%% real %.0f%% pass %.0f%% paused %.0f%% none %.0f%%\n"
+                  "shown: gen %.0f%% real %.0f%% pass %.0f%% paused %.0f%%\n"
                   "real because: early %.0f%% late %.0f%% miss %.0f%% | ingest %.1f ms | lag %.0f ms%s | dup %.0f/s",
-                  enabled ? "" : "PAUSED - tap Resume in the notification\n", double(d[Cap] - d[Dup]) / dt,
-                  double(d[Pres]) / dt, period > 0 ? 1e9 / period : 0.0, lock, pct(d[Gen]), pct(d[Real]), pct(d[Pass]),
-                  pct(d[Paused]), pct(d[None]), pct(d[Early]), pct(d[Late]), pct(d[Miss]),
-                  double(c_.ingest_us.load()) / 1000.0, lat + interval * 1e-6, arrival ? " (arrival)" : "",
-                  double(d[Dup]) / dt);
+                  m.enabled ? "" : "PAUSED - tap Resume in the notification\n", m.game_fps, m.out_fps, m.panel_hz, m.lock,
+                  m.gen_pct, m.real_pct, m.pass_pct, m.paused_pct, m.early_pct, m.late_pct, m.miss_pct, m.ingest_ms,
+                  m.lag_ms, m.arrival ? " (arrival)" : "", m.dup_per_s);
     return buf;
 }
 

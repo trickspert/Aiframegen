@@ -28,10 +28,25 @@ final class GameProfiles {
 
     static boolean isTarget(Context c, String pkg) {
         if (pkg == null || pkg.equals(c.getPackageName())) return false;
+        if (isDisabled(c, pkg)) return false;
         if (Prefs.allApps(c)) return true;
         for (String[] k : KNOWN) if (k[0].equals(pkg)) return true;
         for (String p : Prefs.extraPkgs(c).split(",")) if (p.trim().equals(pkg)) return true;
         return false;
+    }
+
+    /** Games switched off on the main screen. */
+    static boolean isDisabled(Context c, String pkg) {
+        return ("," + Prefs.get(c).getString(Prefs.DISABLED_PKGS, "") + ",").contains("," + pkg + ",");
+    }
+
+    static void setDisabled(Context c, String pkg, boolean off) {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+        for (String s : Prefs.get(c).getString(Prefs.DISABLED_PKGS, "").split(","))
+            if (!s.trim().isEmpty()) set.add(s.trim());
+        if (off) set.add(pkg);
+        else set.remove(pkg);
+        Prefs.get(c).edit().putString(Prefs.DISABLED_PKGS, String.join(",", set)).apply();
     }
 
     static String label(String pkg) {

@@ -57,6 +57,18 @@ void nSetOptions(JNIEnv*, jclass, jlong h, jboolean enabled, jboolean tint, jflo
     P(h)->set_options(o);
 }
 
+// [gameFps, outFps, panelHz, genPct, realPct, passPct, pausedPct, ingestMs, lagMs, lock, enabled, valid]
+jfloatArray nMetrics(JNIEnv* env, jclass, jlong h) {
+    static aero::MetricsState st;  // the app screen's own interval state
+    aero::Metrics m;
+    if (h) m = P(h)->metrics(st);
+    const jfloat v[12] = {m.game_fps, m.out_fps,  m.panel_hz,       m.gen_pct,          m.real_pct,      m.pass_pct,
+                          m.paused_pct, m.ingest_ms, m.lag_ms, float(m.lock), m.enabled ? 1.f : 0.f, m.valid ? 1.f : 0.f};
+    jfloatArray a = env->NewFloatArray(12);
+    if (a) env->SetFloatArrayRegion(a, 0, 12, v);
+    return a;
+}
+
 jstring nStats(JNIEnv* env, jclass, jlong h) { return env->NewStringUTF(h ? P(h)->stats().c_str() : "stopped"); }
 
 void nDestroy(JNIEnv*, jclass, jlong h) { delete P(h); }
@@ -78,6 +90,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeSetOutput", "(JLandroid/view/Surface;)Z", reinterpret_cast<void*>(nSetOutput)},
         {"nativeSetOptions", "(JZZFI)V", reinterpret_cast<void*>(nSetOptions)},
         {"nativeStats", "(J)Ljava/lang/String;", reinterpret_cast<void*>(nStats)},
+        {"nativeMetrics", "(J)[F", reinterpret_cast<void*>(nMetrics)},
         {"nativeDestroy", "(J)V", reinterpret_cast<void*>(nDestroy)},
         {"nativeLastError", "()Ljava/lang/String;", reinterpret_cast<void*>(nLastError)},
     };

@@ -6,7 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -15,191 +15,474 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
-import android.widget.Button;
-import android.widget.CheckBox;
+import android.view.WindowInsets;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.List;
 
-/** Setup and control screen. Built in code: no layout XML, no AndroidX. */
+/**
+ * Main screen, built in code (no layout XML, no AndroidX): status, the big
+ * start button, live gauges, an interactive before/after demo, settings,
+ * game picker and setup checklist.
+ */
 public class MainActivity extends Activity {
     private static final int REQ_CAPTURE = 1;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private TextView status, lastApp;
+    private SharedPreferences p;
     private LinearLayout col;
+    private PowerButton power;
+    private TextView statusPill, heroHint, pauseChip, lagTile, gpuTile, modeTile, lastAppLabel;
+    private GaugeView gauge;
+    private DemoView demo;
+    private LinearLayout setupCard, setupList;
+    private final List<Runnable> gameTileRefreshers = new ArrayList<>();
+    private String lastSeenPkg;
 
-    private final Runnable refresh = new Runnable() {
+    private final Runnable tick = new Runnable() {
         @Override
         public void run() {
-            updateStatus();
-            main.postDelayed(this, 1000);
+            refresh();
+            main.postDelayed(this, 500);
         }
     };
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        p = Prefs.get(this);
+        getWindow().getDecorView().setBackgroundColor(Ui.BG);
+
         ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setBackgroundColor(Ui.BG);
         col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        col.setPadding(pad, pad, pad, pad);
+        int pad = Ui.dp(this, 16);
+        col.setPadding(pad, pad, pad, pad * 2);
         sv.addView(col);
         setContentView(sv);
-        SharedPreferences p = Prefs.get(this);
+        // Edge-to-edge (targetSdk 35+): keep content clear of the status and navigation bars.
+        sv.setOnApplyWindowInsetsListener((v, ins) -> {
+            int top, bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets i = ins.getInsets(WindowInsets.Type.systemBars());
+                top = i.top;
+                bottom = i.bottom;
+            } else {
+                top = ins.getSystemWindowInsetTop();
+                bottom = ins.getSystemWindowInsetBottom();
+            }
+            v.setPadding(0, top, 0, bottom);
+            return ins;
+        });
 
-        TextView title = text("Aero FrameGen", 24);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        col.addView(title);
-        col.addView(text("Smoother games by generating in-between frames on your GPU. Works from outside the game: "
-                + "nothing is injected into Roblox, Minecraft, Brawl Stars or any other app.", 14));
-        status = text("", 14);
-        status.setPadding(0, dp(12), 0, dp(12));
-        col.addView(status);
+        buildHeader();
+        buildHero();
+        buildLive();
+        buildSetup();
+        buildDemo();
+        buildSettings();
+        buildGames();
+        buildAdvanced();
+        TextView foot = Ui.text(this, "Nothing is injected into games: Aero captures the screen and draws "
+                + "the in-between frames on top. Works with Roblox, Minecraft, Brawl Stars and any other app.", 12, Ui.DIM, null);
+        foot.setPadding(Ui.dp(this, 6), Ui.dp(this, 18), Ui.dp(this, 6), 0);
+        col.addView(foot);
+    }
 
-        header("1. Overlay permission");
-        col.addView(text("Enable \"Aero FrameGen\" under Accessibility. It only draws the smooth frames on top of the game "
-                + "and lets your touches pass through.", 13));
-        LinearLayout row = hrow();
-        row.addView(button("Open settings", v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
-        row.addView(button("Enable with root", v -> new Thread(() -> {
+    // ------------------------------------------------------------------ header
+    private void buildHeader() {
+        LinearLayout r = Ui.row(this);
+        TextView logo = Ui.text(this, "Aero", 28, Ui.TEXT, Ui.BOLD);
+        logo.getPaint().setShader(new android.graphics.LinearGradient(0, 0, Ui.dp(this, 70), 0, Ui.CYAN, Ui.VIOLET,
+                android.graphics.Shader.TileMode.CLAMP));
+        r.addView(logo);
+        TextView fg = Ui.text(this, " FrameGen", 28, Ui.TEXT, null);
+        r.addView(fg, Ui.weight(1));
+        statusPill = Ui.text(this, "", 12, Ui.TEXT, Ui.MEDIUM);
+        int h = Ui.dp(this, 6), w = Ui.dp(this, 12);
+        statusPill.setPadding(w, h, w, h);
+        r.addView(statusPill);
+        col.addView(r);
+        col.addView(Ui.text(this, "AI-style frame generation for any game", 13, Ui.SUB, null));
+    }
+
+    // -------------------------------------------------------------------- hero
+    private void buildHero() {
+        LinearLayout card = Ui.card(this, null, null);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        power = new PowerButton(this);
+        power.setOnClickListener(v -> {
+            if (Engine.running()) CaptureService.stop(this);
+            else start();
+        });
+        card.addView(power);
+        heroHint = Ui.text(this, "", 13, Ui.SUB, null);
+        heroHint.setGravity(Gravity.CENTER);
+        heroHint.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 10));
+        card.addView(heroHint);
+        pauseChip = Ui.pill(this, "Pause", false, v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+            startService(new Intent(this, CaptureService.class).setAction(CaptureService.ACTION_TOGGLE));
+            main.postDelayed(this::refresh, 150);
+        });
+        card.addView(pauseChip);
+        col.addView(card, Ui.cardLp(this));
+    }
+
+    // -------------------------------------------------------------------- live
+    private void buildLive() {
+        LinearLayout card = Ui.card(this, "Live", "What the game renders vs. what you see");
+        gauge = new GaugeView(this);
+        card.addView(gauge);
+        LinearLayout tiles = Ui.row(this);
+        tiles.setPadding(0, Ui.dp(this, 12), 0, 0);
+        lagTile = tile(tiles, "added lag");
+        gpuTile = tile(tiles, "GPU / frame");
+        modeTile = tile(tiles, "mode");
+        card.addView(tiles);
+        col.addView(card, Ui.cardLp(this));
+    }
+
+    private TextView tile(LinearLayout parent, String caption) {
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(Ui.rounded(0xFF10131B, Ui.dp(this, 14), 0, 0));
+        int pd = Ui.dp(this, 10);
+        t.setPadding(pd, pd, pd, pd);
+        TextView v = Ui.text(this, "--", 18, Ui.TEXT, Ui.BOLD);
+        v.setGravity(Gravity.CENTER);
+        t.addView(v);
+        TextView c = Ui.text(this, caption, 11, Ui.SUB, null);
+        c.setGravity(Gravity.CENTER);
+        t.addView(c);
+        LinearLayout.LayoutParams lp = Ui.weight(1);
+        lp.setMarginStart(parent.getChildCount() == 0 ? 0 : Ui.dp(this, 8));
+        parent.addView(t, lp);
+        return v;
+    }
+
+    // ------------------------------------------------------------------- setup
+    private void buildSetup() {
+        setupCard = Ui.card(this, "Setup", "One-time steps");
+        setupList = new LinearLayout(this);
+        setupList.setOrientation(LinearLayout.VERTICAL);
+        setupCard.addView(setupList);
+        LinearLayout btns = Ui.row(this);
+        btns.setPadding(0, Ui.dp(this, 10), 0, 0);
+        btns.addView(Ui.pill(this, "Open Accessibility", true,
+                v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+        View gap = new View(this);
+        btns.addView(gap, new LinearLayout.LayoutParams(Ui.dp(this, 8), 1));
+        btns.addView(Ui.pill(this, "Enable with root", false, v -> new Thread(() -> {
             boolean ok = RootHelper.available() && RootHelper.enableOverlayService(this);
-            main.post(() -> toast(ok ? "Overlay service enabled with root" : "Root not available or refused"));
+            main.post(() -> {
+                toast(ok ? "Overlay enabled with root" : "Root not available or refused");
+                refresh();
+            });
         }).start()));
-        col.addView(row);
+        setupCard.addView(btns);
+        col.addView(setupCard, Ui.cardLp(this));
+    }
 
-        header("2. Quality");
-        RadioGroup rg = new RadioGroup(this);
-        for (int i = 0; i < Prefs.QUALITY_NAMES.length; ++i) {
-            RadioButton r = new RadioButton(this);
-            r.setText(Prefs.QUALITY_NAMES[i]);
-            r.setId(100 + i);
-            rg.addView(r);
-        }
-        rg.check(100 + Prefs.quality(this));
-        rg.setOnCheckedChangeListener((g, id) -> p.edit().putInt(Prefs.QUALITY, id - 100).apply());
-        col.addView(rg);
-        col.addView(text("Applies on next start. Lower capture = faster and lower latency; the result is scaled to full screen.", 12));
+    private void setupItem(boolean ok, String title, String hint) {
+        LinearLayout r = Ui.row(this);
+        r.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+        TextView mark = Ui.text(this, ok ? "✓" : "!", 15, ok ? Ui.GREEN : Ui.AMBER, Ui.BOLD);
+        mark.setGravity(Gravity.CENTER);
+        mark.setBackground(Ui.rounded(ok ? 0x2234D399 : 0x22FBBF24, Ui.dp(this, 12), 0, 0));
+        r.addView(mark, new LinearLayout.LayoutParams(Ui.dp(this, 26), Ui.dp(this, 26)));
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setPadding(Ui.dp(this, 12), 0, 0, 0);
+        t.addView(Ui.text(this, title, 14, Ui.TEXT, Ui.MEDIUM));
+        if (hint != null) t.addView(Ui.text(this, hint, 12, Ui.SUB, null));
+        r.addView(t, Ui.weight(1));
+        setupList.addView(r);
+    }
 
-        header("Output refresh rate");
-        RadioGroup hz = new RadioGroup(this);
-        hz.setOrientation(RadioGroup.HORIZONTAL);
-        for (int r : Prefs.REFRESH_OPTIONS) {
-            RadioButton rb = new RadioButton(this);
-            rb.setText(r + " Hz");
-            rb.setId(1000 + r);
-            hz.addView(rb);
-        }
-        hz.check(1000 + Prefs.refresh(this));
-        hz.setOnCheckedChangeListener((g, id) -> {
-            p.edit().putInt(Prefs.REFRESH, id - 1000).apply();
-            Engine.applyOptions(this);
+    // -------------------------------------------------------------------- demo
+    private void buildDemo() {
+        LinearLayout card = Ui.card(this, "Feel the difference",
+                "Tap for slow motion · drag sideways to change speed");
+        demo = new DemoView(this);
+        demo.setScreenHz(Prefs.refresh(this));
+        card.addView(demo);
+        LinearLayout r = Ui.row(this);
+        r.setPadding(0, Ui.dp(this, 10), 0, 0);
+        TextView lbl = Ui.text(this, "Game fps: 30", 13, Ui.TEXT, Ui.MEDIUM);
+        r.addView(lbl, new LinearLayout.LayoutParams(Ui.dp(this, 104), LinearLayout.LayoutParams.WRAP_CONTENT));
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(55);
+        sb.setProgress(25);
+        sb.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.CYAN));
+        sb.setThumbTintList(android.content.res.ColorStateList.valueOf(Ui.VIOLET));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int v, boolean user) {
+                demo.setGameFps(5 + v);
+                lbl.setText("Game fps: " + (5 + v));
+            }
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) {}
         });
-        col.addView(hz);
-        col.addView(text("Best results: cap the game at half this rate (e.g. 60 FPS game -> 120 Hz output). "
-                + "If the stats line shows \"screen 60 Hz\", the phone is holding the panel at 60: set Display > Motion "
-                + "smoothness to High, and in Game Booster turn off any frame-rate or refresh-rate limit for the game.", 12));
-        col.addView(check("Force high refresh with root while running (restored on Stop)", Prefs.FORCE_HZ, true));
+        r.addView(sb, Ui.weight(1));
+        card.addView(r);
+        col.addView(card, Ui.cardLp(this));
+    }
 
-        header("Anti-ghosting");
-        RadioGroup ag = new RadioGroup(this);
-        ag.setOrientation(RadioGroup.HORIZONTAL);
-        String[] agNames = {"Normal", "Strong"};
-        for (int i = 0; i < agNames.length; ++i) {
-            RadioButton rb = new RadioButton(this);
-            rb.setText(agNames[i]);
-            rb.setId(2000 + i);
-            ag.addView(rb);
+    // ---------------------------------------------------------------- settings
+    private void buildSettings() {
+        LinearLayout card = Ui.card(this, "Settings", "Quality and anti-ghosting apply instantly; capture size on next start");
+        label(card, "Capture quality");
+        card.addView(new Segmented(this, new String[] {"Fast", "Balanced", "Sharp"}, Prefs.quality(this),
+                i -> p.edit().putInt(Prefs.QUALITY, i).apply()));
+        label(card, "Output refresh");
+        int[] hz = Prefs.REFRESH_OPTIONS;
+        String[] hzNames = new String[hz.length];
+        int cur = 0;
+        for (int i = 0; i < hz.length; ++i) {
+            hzNames[i] = hz[i] + " Hz";
+            if (hz[i] == Prefs.refresh(this)) cur = i;
         }
-        ag.check(2000 + Prefs.antiGhost(this));
-        ag.setOnCheckedChangeListener((g, id) -> {
-            p.edit().putInt(Prefs.ANTI_GHOST, id - 2000).apply();
+        card.addView(new Segmented(this, hzNames, cur, i -> {
+            p.edit().putInt(Prefs.REFRESH, hz[i]).apply();
+            demo.setScreenHz(hz[i]);
             Engine.applyOptions(this);
-        });
-        col.addView(ag);
-        col.addView(text("Strong: where the two real frames disagree (fast or overlapping objects), show one "
-                + "clean frame instead of a blend. Less haze/double images, slightly less smooth there. "
-                + "Changes apply instantly. Quality (100% capture) also makes everything sharper.", 12));
+        }));
+        label(card, "Anti-ghosting");
+        card.addView(new Segmented(this, new String[] {"Normal", "Strong"}, Prefs.antiGhost(this), i -> {
+            p.edit().putInt(Prefs.ANTI_GHOST, i).apply();
+            Engine.applyOptions(this);
+        }));
+        TextView hint = Ui.text(this, "Strong shows one clean frame where fast objects overlap instead of blending "
+                + "two (less haze). Best smoothness: cap the game at half the refresh (60 fps → 120 Hz).", 12, Ui.SUB, null);
+        hint.setPadding(0, Ui.dp(this, 10), 0, 0);
+        card.addView(hint);
+        col.addView(card, Ui.cardLp(this));
+    }
 
-        header("3. Games");
-        col.addView(check("Run over every app (not only the games below)", Prefs.ALL_APPS, false));
-        StringBuilder known = new StringBuilder();
-        for (String[] k : GameProfiles.KNOWN) known.append("• ").append(k[1]).append('\n');
-        col.addView(text(known.toString().trim(), 13));
-        col.addView(text("Extra package names (comma separated):", 13));
+    private void label(LinearLayout card, String s) {
+        TextView t = Ui.text(this, s, 13, Ui.SUB, Ui.MEDIUM);
+        t.setPadding(0, Ui.dp(this, card.getChildCount() > 2 ? 14 : 2), 0, Ui.dp(this, 6));
+        card.addView(t);
+    }
+
+    // ------------------------------------------------------------------- games
+    private void buildGames() {
+        LinearLayout card = Ui.card(this, "Games", "Tap to turn the overlay on or off per game");
+        PackageManager pm = getPackageManager();
+        LinearLayout r = null;
+        int n = 0;
+        for (String[] k : GameProfiles.KNOWN) {
+            if (k[0].endsWith(".debug")) continue;
+            if (n % 3 == 0) {
+                r = Ui.row(this);
+                r.setPadding(0, n == 0 ? 0 : Ui.dp(this, 8), 0, 0);
+                card.addView(r);
+            }
+            gameTile(r, pm, k[0], k[1], n % 3 != 0);
+            ++n;
+        }
+        while (n % 3 != 0) {  // keep the last row aligned
+            r.addView(new View(this), Ui.weight(1));
+            ++n;
+        }
+        LinearLayout last = Ui.row(this);
+        last.setPadding(0, Ui.dp(this, 14), 0, 0);
+        lastAppLabel = Ui.text(this, "", 13, Ui.SUB, null);
+        last.addView(lastAppLabel, Ui.weight(1));
+        last.addView(Ui.pill(this, "Add it", false, v -> {
+            String pkg = lastSeenPkg;
+            if (pkg == null) return;
+            String curList = Prefs.extraPkgs(this).trim();
+            if (!("," + curList + ",").contains("," + pkg + ",")) {
+                p.edit().putString(Prefs.EXTRA_PKGS, curList.isEmpty() ? pkg : curList + "," + pkg).apply();
+                toast(GameProfiles.label(pkg) + " added");
+            }
+        }));
+        card.addView(last);
+        card.addView(switchRow("Run over every app", "Not only the games above", Prefs.ALL_APPS, false));
+        col.addView(card, Ui.cardLp(this));
+    }
+
+    private void gameTile(LinearLayout row, PackageManager pm, String pkg, String name, boolean gapBefore) {
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.setGravity(Gravity.CENTER_HORIZONTAL);
+        int pd = Ui.dp(this, 10);
+        t.setPadding(pd, pd, pd, pd);
+        Drawable icon = null;
+        boolean installed;
+        try {
+            icon = pm.getApplicationIcon(pkg);
+            installed = true;
+        } catch (PackageManager.NameNotFoundException e) {
+            installed = false;
+        }
+        FrameLayout iconBox = new FrameLayout(this);
+        ImageView iv = new ImageView(this);
+        if (icon != null) iv.setImageDrawable(icon);
+        else iv.setImageResource(R.drawable.ic_launcher);
+        iconBox.addView(iv, new FrameLayout.LayoutParams(Ui.dp(this, 44), Ui.dp(this, 44)));
+        t.addView(iconBox);
+        TextView nm = Ui.text(this, name.replace(" (Bedrock)", ""), 12, Ui.TEXT, Ui.MEDIUM);
+        nm.setGravity(Gravity.CENTER);
+        nm.setMaxLines(2);
+        nm.setPadding(0, Ui.dp(this, 6), 0, 0);
+        t.addView(nm);
+        TextView state = Ui.text(this, "", 11, Ui.SUB, null);
+        state.setGravity(Gravity.CENTER);
+        t.addView(state);
+        final boolean inst = installed;
+        Runnable paint = () -> {
+            boolean on = !GameProfiles.isDisabled(this, pkg);
+            t.setBackground(Ui.ripple(Ui.rounded(on ? 0xFF161C2B : 0xFF10131B, Ui.dp(this, 16),
+                    on ? Ui.blend(Ui.CYAN, Ui.CARD, 0.55f) : Ui.CARD_STROKE, Ui.dp(this, 1))));
+            t.setAlpha(inst ? 1f : 0.45f);
+            iv.setAlpha(on ? 1f : 0.35f);
+            state.setText(!inst ? "not installed" : on ? "on" : "off");
+            state.setTextColor(on && inst ? Ui.CYAN : Ui.SUB);
+        };
+        paint.run();
+        gameTileRefreshers.add(paint);
+        t.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            GameProfiles.setDisabled(this, pkg, !GameProfiles.isDisabled(this, pkg));
+            paint.run();
+        });
+        LinearLayout.LayoutParams lp = Ui.weight(1);
+        if (gapBefore) lp.setMarginStart(Ui.dp(this, 8));
+        row.addView(t, lp);
+    }
+
+    // ---------------------------------------------------------------- advanced
+    private void buildAdvanced() {
+        LinearLayout card = Ui.card(this, "Advanced", null);
+        card.addView(switchRow("Stats on the game overlay", "fps, generated %, lag", Prefs.STATS, true));
+        card.addView(switchRow("Force high refresh (root)", "Raises the system refresh floor while running; restored on stop",
+                Prefs.FORCE_HZ, true));
+        card.addView(switchRow("Tint generated frames", "Magenta flicker = generation is working", Prefs.TINT, false));
+        card.addView(switchRow("Touch-safe overlay", "80% opacity, only if touches don't reach the game", Prefs.TOUCH_SAFE, false));
+        TextView l = Ui.text(this, "Extra package names (comma separated)", 13, Ui.SUB, Ui.MEDIUM);
+        l.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 6));
+        card.addView(l);
         EditText extra = new EditText(this);
         extra.setText(Prefs.extraPkgs(this));
         extra.setSingleLine(true);
+        extra.setTextColor(Ui.TEXT);
+        extra.setHintTextColor(Ui.DIM);
+        extra.setHint("com.example.game");
+        extra.setTextSize(13);
+        int pd = Ui.dp(this, 12);
+        extra.setPadding(pd, pd, pd, pd);
+        extra.setBackground(Ui.rounded(0xFF0F121A, Ui.dp(this, 12), Ui.CARD_STROKE, Ui.dp(this, 1)));
         extra.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             public void onTextChanged(CharSequence s, int a, int b, int c) {}
             public void afterTextChanged(Editable s) { p.edit().putString(Prefs.EXTRA_PKGS, s.toString()).apply(); }
         });
-        col.addView(extra);
-        lastApp = text("", 13);
-        LinearLayout row2 = hrow();
-        row2.addView(lastApp);
-        row2.addView(button("Add it", v -> {
-            String pkg = OverlayService.lastForegroundPkg;
-            if (pkg == null) return;
-            String cur = Prefs.extraPkgs(this).trim();
-            if (!("," + cur + ",").contains("," + pkg + ",")) {
-                String next = cur.isEmpty() ? pkg : cur + "," + pkg;
-                extra.setText(next);
-            }
-        }));
-        col.addView(row2);
-
-        header("Options");
-        col.addView(check("Show FPS stats on the overlay", Prefs.STATS, true));
-        col.addView(check("Tint generated frames magenta (debug)", Prefs.TINT, false));
-        col.addView(check("Touch-safe mode (overlay 80% opacity, only if touches don't reach the game)", Prefs.TOUCH_SAFE, false));
-
-        header("4. Run");
-        col.addView(text("When Android asks what to share, pick \"A single app\" and choose your game "
-                + "(Android 14+). Sharing the entire screen also captures this overlay and makes a feedback loop.", 13));
-        LinearLayout row3 = hrow();
-        row3.addView(button("Start", v -> start()));
-        row3.addView(button("Stop", v -> CaptureService.stop(this)));
-        row3.addView(button("Pause/Resume", v -> startService(new Intent(this, CaptureService.class)
-                .setAction(CaptureService.ACTION_TOGGLE))));
-        col.addView(row3);
+        card.addView(extra);
+        col.addView(card, Ui.cardLp(this));
     }
 
+    private LinearLayout switchRow(String title, String sub, String key, boolean def) {
+        LinearLayout r = Ui.row(this);
+        r.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+        LinearLayout t = new LinearLayout(this);
+        t.setOrientation(LinearLayout.VERTICAL);
+        t.addView(Ui.text(this, title, 14, Ui.TEXT, Ui.MEDIUM));
+        if (sub != null) t.addView(Ui.text(this, sub, 12, Ui.SUB, null));
+        r.addView(t, Ui.weight(1));
+        Switch s = new Switch(this);
+        s.setChecked(p.getBoolean(key, def));
+        s.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        s.setTrackTintList(new android.content.res.ColorStateList(
+                new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}}, new int[] {Ui.CYAN, Ui.DIM}));
+        s.setOnCheckedChangeListener((v, on) -> {
+            p.edit().putBoolean(key, on).apply();
+            Engine.applyOptions(this);
+        });
+        r.addView(s);
+        r.setOnClickListener(v -> s.toggle());
+        return r;
+    }
+
+    // ----------------------------------------------------------------- refresh
     @Override
     protected void onResume() {
         super.onResume();
-        main.post(refresh);
+        main.post(tick);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        main.removeCallbacks(refresh);
+        main.removeCallbacks(tick);
     }
 
-    private void updateStatus() {
-        String comp = RootHelper.component(this);
+    private void refresh() {
+        boolean overlay = overlayEnabled();
+        boolean running = Engine.running();
+        boolean paused = running && !Prefs.enabled(this);
+
+        int pillColor;
+        String pill;
+        if (!overlay) { pill = "● Setup needed"; pillColor = Ui.AMBER; }
+        else if (paused) { pill = "● Paused"; pillColor = Ui.AMBER; }
+        else if (running) { pill = "● Running"; pillColor = Ui.GREEN; }
+        else { pill = "● Ready"; pillColor = Ui.CYAN; }
+        statusPill.setText(pill);
+        statusPill.setTextColor(pillColor);
+        statusPill.setBackground(Ui.rounded(Ui.blend(pillColor, Ui.BG, 0.85f), Ui.dp(this, 14), 0, 0));
+
+        power.setState(paused ? PowerButton.State.PAUSED : running ? PowerButton.State.RUNNING : PowerButton.State.IDLE,
+                running ? "tap to stop" : "tap to start");
+        heroHint.setText(running ? "Open your game — the overlay turns on by itself"
+                                 : "Then choose “A single app” → your game");
+        pauseChip.setVisibility(running ? View.VISIBLE : View.GONE);
+        pauseChip.setText(paused ? "Resume" : "Pause");
+
+        float[] m = Engine.metrics();
+        gauge.update(m, Prefs.refresh(this));
+        boolean live = m != null && m[11] > 0.5f;
+        lagTile.setText(live ? Math.round(m[8]) + " ms" : "--");
+        gpuTile.setText(live ? String.format(java.util.Locale.US, "%.1f ms", m[7]) : "--");
+        modeTile.setText(!live ? "--" : m[5] > 50 ? "pass" : m[9] >= 2 ? "x" + Math.round(m[9]) : "free");
+
+        setupList.removeAllViews();
+        setupItem(overlay, "Overlay service", overlay ? "Enabled" : "Accessibility → Installed apps → Aero FrameGen");
+        boolean notif = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        setupItem(notif, "Notifications", notif ? "Allowed (pause / stop controls)" : "Asked when you press Start");
+        setupCard.setVisibility(overlay && notif ? View.GONE : View.VISIBLE);
+
+        lastSeenPkg = OverlayService.lastForegroundPkg;
+        lastAppLabel.setText("Last app seen: " + (lastSeenPkg == null ? "—" : GameProfiles.label(lastSeenPkg)));
+    }
+
+    private boolean overlayEnabled() {
         String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        boolean overlay = enabled != null && enabled.contains(comp);
-        status.setText("Overlay service: " + (overlay ? "enabled" : "NOT enabled (step 1)")
-                + "\nFrame generation: " + (Engine.running() ? "running (live stats are on the game overlay)" : "stopped")
-                + "\nGenerated frames: " + (Prefs.enabled(this) ? "on" : "paused (pass-through)"));
-        status.setTextColor(overlay ? Color.rgb(60, 180, 90) : Color.rgb(230, 120, 40));
-        String pkg = OverlayService.lastForegroundPkg;
-        lastApp.setText("Last app seen: " + (pkg == null ? "—" : GameProfiles.label(pkg)) + "  ");
+        return enabled != null && enabled.contains(RootHelper.component(this));
     }
 
+    // ------------------------------------------------------------------- start
     private void start() {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 2);
-        if (!OverlayService.connected) toast("Enable the overlay service first (step 1)");
+        if (!OverlayService.connected) toast("Enable the overlay service first (Setup)");
         MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
     }
@@ -217,49 +500,8 @@ public class MainActivity extends Activity {
                 .putExtra(CaptureService.EXTRA_DATA, data);
         startForegroundService(svc);
         toast("Started. Open your game.");
+        main.postDelayed(this::refresh, 300);
     }
 
-    // ---- tiny view helpers ----
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-
-    private TextView text(String s, int sp) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(sp);
-        return t;
-    }
-
-    private void header(String s) {
-        TextView t = text(s, 17);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, dp(18), 0, dp(4));
-        col.addView(t);
-    }
-
-    private LinearLayout hrow() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.HORIZONTAL);
-        return l;
-    }
-
-    private Button button(String s, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setAllCaps(false);
-        b.setOnClickListener(l);
-        return b;
-    }
-
-    private CheckBox check(String label, String key, boolean def) {
-        CheckBox c = new CheckBox(this);
-        c.setText(label);
-        c.setChecked(Prefs.get(this).getBoolean(key, def));
-        c.setOnCheckedChangeListener((v, on) -> {
-            Prefs.get(this).edit().putBoolean(key, on).apply();
-            Engine.applyOptions(this);
-        });
-        return c;
-    }
-
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 }

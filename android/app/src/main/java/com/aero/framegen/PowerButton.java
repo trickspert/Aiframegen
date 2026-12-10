@@ -1,0 +1,115 @@
+package com.aero.framegen;
+
+import android.content.Context;
+import android.graphics.BlurMaskFilter;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.SweepGradient;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+
+/**
+ * The big round start/stop control. Idle: dim ring. Running: a rotating
+ * cyan-violet ring with a soft glow that breathes with the output frame rate.
+ * Paused: amber ring.
+ */
+final class PowerButton extends View {
+    enum State { IDLE, RUNNING, PAUSED }
+
+    private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint sub = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF oval = new RectF();
+    private State state = State.IDLE;
+    private float angle, press, glowLevel;
+    private String subText = "tap to start";
+    private long lastFrame;
+
+    PowerButton(Context c) {
+        super(c);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeCap(Paint.Cap.ROUND);
+        glow.setStyle(Paint.Style.STROKE);
+        glow.setMaskFilter(new BlurMaskFilter(Ui.dp(c, 18), BlurMaskFilter.Blur.NORMAL));
+        fill.setColor(0xFF10131B);
+        label.setColor(Ui.TEXT);
+        label.setTypeface(Ui.BOLD);
+        label.setTextAlign(Paint.Align.CENTER);
+        sub.setColor(Ui.SUB);
+        sub.setTextAlign(Paint.Align.CENTER);
+        setLayerType(LAYER_TYPE_SOFTWARE, null);  // BlurMaskFilter needs a software layer
+        setClickable(true);
+    }
+
+    void setState(State s, String subtitle) {
+        if (s != state || !subtitle.equals(subText)) {
+            state = s;
+            subText = subtitle;
+            invalidate();
+        }
+    }
+
+    @Override
+    protected void onMeasure(int w, int h) {
+        int size = Math.min(MeasureSpec.getSize(w), Ui.dp(getContext(), 230));
+        setMeasuredDimension(size, size);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        if (e.getAction() == MotionEvent.ACTION_DOWN) press = 1f;
+        if (e.getAction() == MotionEvent.ACTION_UP) performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+        if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) press = 0f;
+        invalidate();
+        return super.onTouchEvent(e);
+    }
+
+    @Override
+    protected void onDraw(Canvas c) {
+        long now = System.nanoTime();
+        float dt = lastFrame == 0 ? 0 : Math.min(0.05f, (now - lastFrame) * 1e-9f);
+        lastFrame = now;
+        float w = getWidth(), h = getHeight(), cx = w / 2f, cy = h / 2f;
+        float stroke = Ui.dp(getContext(), 10);
+        float r = Math.min(w, h) / 2f - Ui.dp(getContext(), 22);
+        float scale = 1f - 0.04f * press;
+        c.save();
+        c.scale(scale, scale, cx, cy);
+
+        boolean live = state == State.RUNNING;
+        glowLevel += ((live ? 1f : 0f) - glowLevel) * Math.min(1f, dt * 4f);
+        if (live) angle = (angle + dt * 120f) % 360f;
+
+        c.drawCircle(cx, cy, r - stroke, fill);
+        oval.set(cx - r, cy - r, cx + r, cy + r);
+        int[] colors = state == State.PAUSED ? new int[] {Ui.AMBER, 0xFFF59E0B, Ui.AMBER}
+                : state == State.RUNNING ? new int[] {Ui.CYAN, Ui.VIOLET, Ui.CYAN}
+                : new int[] {Ui.DIM, 0xFF4B5468, Ui.DIM};
+        SweepGradient sg = new SweepGradient(cx, cy, colors, null);
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        m.setRotate(angle, cx, cy);
+        sg.setLocalMatrix(m);
+        if (glowLevel > 0.01f) {
+            float breathe = 0.75f + 0.25f * (float) Math.sin(now * 1e-9 * 2.4);
+            glow.setShader(sg);
+            glow.setStrokeWidth(stroke * 1.6f);
+            glow.setAlpha(Math.round(150 * glowLevel * breathe));
+            c.drawArc(oval, 0, 360, false, glow);
+        }
+        ring.setShader(sg);
+        ring.setStrokeWidth(stroke);
+        c.drawArc(oval, 0, 360, false, ring);
+
+        label.setTextSize(r * 0.30f);
+        sub.setTextSize(r * 0.12f);
+        String text = state == State.RUNNING ? "ON" : state == State.PAUSED ? "PAUSED" : "START";
+        c.drawText(text, cx, cy + r * 0.08f, label);
+        c.drawText(subText, cx, cy + r * 0.36f, sub);
+        c.restore();
+        if (live || glowLevel > 0.01f || press > 0) postInvalidateOnAnimation();
+    }
+}

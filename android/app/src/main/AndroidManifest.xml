@@ -8,6 +8,23 @@
     <!-- Vulkan 1.1 with compute: every Snapdragon/Mali/Xclipse phone since ~2019. -->
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
 
+    <!-- Lets the game picker show icons of installed games (package visibility, Android 11+). -->
+    <queries>
+        <package android:name="com.roblox.client" />
+        <package android:name="com.supercell.brawlstars" />
+        <package android:name="com.supercell.clashroyale" />
+        <package android:name="com.dts.freefireth" />
+        <package android:name="com.tencent.ig" />
+        <package android:name="com.miHoYo.GenshinImpact" />
+        <package android:name="com.activision.callofduty.shooter" />
+        <package android:name="com.mojang.minecraftpe" />
+        <package android:name="net.kdt.pojavlaunch" />
+        <package android:name="net.kdt.pojavlaunch.debug" />
+        <package android:name="com.movtery.zalithlauncher" />
+        <package android:name="org.angelauncher" />
+        <package android:name="com.tungsten.fcl" />
+    </queries>
+
     <application
         android:label="Aero FrameGen"
         android:icon="@drawable/ic_launcher"
