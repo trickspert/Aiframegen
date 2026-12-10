@@ -5,7 +5,7 @@ It captures the game from outside, generates the frames on the GPU with Vulkan c
 and draws them in an overlay that touches pass through. It works with Roblox, Minecraft
 (PojavLauncher/Bedrock), Brawl Stars and any other game, and never injects into the game.
 
-* **APK:** [`dist/AeroFrameGen-0.2.0-arm64.apk`](dist/AeroFrameGen-0.2.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
+* **APK:** [`dist/AeroFrameGen-0.2.1-arm64.apk`](dist/AeroFrameGen-0.2.1-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
 * **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md)
 
 ## Use on the phone
@@ -24,20 +24,21 @@ and draws them in an overlay that touches pass through. It works with Roblox, Mi
 ## Reading the stats line
 
 ```
-game 60 fps | out 120 fps (panel 120 Hz) | gen 50% | x2 | screen 120 Hz
-ingest 3.1 ms | lag 28 ms | pass 0% early 0% late 2% miss 0% dup 0/s
+game 60 fps | out 120 fps (panel 120 Hz) | x2
+shown: gen 50% real 50% pass 0% paused 0% none 0%
+real because: early 0% late 0% miss 0% | ingest 3.1 ms | lag 28 ms | dup 0/s | screen 120 Hz
 ```
 
-* **game**: new frames per second from the game. **out** / **panel**: our presents, and the refresh we
-  measured. **screen**: what Android reports for the display. **x2**: locked to 2 generated phases.
-* **gen**: share of refreshes that show a generated frame (about 50% at 60 fps -> 120 Hz).
-* **pass**: refreshes left transparent because the panel is not faster than the game (e.g. a 60 Hz panel
-  and a 60 fps game, where frame generation can't help). If **screen** says 60 Hz: set Settings ->
-  Display -> Motion smoothness to *High*, turn off frame-rate limits for the game in Game Booster, and keep
-  "Force high refresh with root" on.
-* **early / late / miss**: why a real frame was shown instead: render point older than the frames held,
-  next frame arrived late, or the needed motion field was gone.
-* **ingest**: capture-to-ready GPU time per frame. **lag**: added delay behind the game.
+* The game's own FPS counter (Roblox, Minecraft F3, Game Booster) only counts frames **the game** renders,
+  so it keeps saying ~60. Generated frames are drawn by this app on top; **out** is the real output rate.
+* **gen / real**: share of refreshes showing a generated / an original frame (about 50/50 at 60 fps -> 120 Hz).
+* **pass**: transparent because the panel is not faster than the game (60 Hz panel + 60 fps game: nothing to gain).
+  If **screen** says 60 Hz: Settings -> Display -> Motion smoothness -> *High*, remove the game's frame-rate
+  limit in Game Booster, keep "Force high refresh with root" on.
+* **paused**: generation is paused (notification -> Resume). Every Start begins un-paused.
+* **early / late / miss**: why an original frame was shown instead of a generated one.
+* **ingest**: GPU time per captured frame. **lag**: added delay behind the game. **dup**: repeated captures/s.
+* To see generated frames with your own eyes, turn on "Tint generated frames magenta".
 
 ## Build
 

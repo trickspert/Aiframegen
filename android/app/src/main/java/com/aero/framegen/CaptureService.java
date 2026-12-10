@@ -62,6 +62,10 @@ public class CaptureService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_TOGGLE.equals(intent.getAction())) {
+            if (projection == null) {  // not running: nothing to pause, don't leave a stale "paused" setting
+                stopSelf();
+                return START_NOT_STICKY;
+            }
             boolean on = !Prefs.enabled(this);
             Prefs.get(this).edit().putBoolean(Prefs.ENABLED, on).apply();
             Engine.applyOptions(this);
@@ -69,6 +73,8 @@ public class CaptureService extends Service {
             return START_NOT_STICKY;
         }
         if (projection != null) return START_NOT_STICKY;
+        // Pause only lasts for one session: every Start begins with generation on.
+        Prefs.get(this).edit().putBoolean(Prefs.ENABLED, true).apply();
 
         // Must be in the foreground with type mediaProjection before getMediaProjection().
         if (Build.VERSION.SDK_INT >= 29)

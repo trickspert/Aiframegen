@@ -474,7 +474,7 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
     // panel, 60 fps game): show the game directly, without the added latency.
     const bool noHeadroom = pacer_.size() >= 2 && double(pacer_.interval_ns()) < 1.25 * period;
     if (!opt_.enabled || noHeadroom || rs.kind == afg::Resolved::None) {
-        (opt_.enabled && noHeadroom ? c_.passthrough : c_.empty)++;
+        (!opt_.enabled ? c_.paused : noHeadroom ? c_.passthrough : c_.none)++;
         VkClearColorValue clear{};  // fully transparent: the game shows through
         VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &r);
@@ -569,20 +569,21 @@ void Presenter::render_loop() {
 
 std::string Presenter::stats() const {
     // Deltas since the previous call (one caller: the overlay, every 500 ms).
+    enum { Cap, Dup, Pres, Gen, Real, Pass, Paused, None, Early, Late, Miss, N };
     static int64_t lastT = 0;
-    static uint64_t last[10] = {};
+    static uint64_t last[N] = {};
     const int64_t t = now_ns();
     const double dt = lastT ? double(t - lastT) * 1e-9 : 0;
-    const uint64_t cur[10] = {c_.captured, c_.duplicates, c_.presented, c_.generated, c_.passthrough,
-                              c_.early,    c_.starved,    c_.degraded,  c_.empty,     c_.real};
-    uint64_t d[10];
-    for (int i = 0; i < 10; ++i) d[i] = cur[i] - last[i];
-    std::copy(cur, cur + 10, last);
+    const uint64_t cur[N] = {c_.captured, c_.duplicates, c_.presented, c_.generated, c_.real, c_.passthrough,
+                             c_.paused,   c_.none,       c_.early,     c_.starved,   c_.degraded};
+    uint64_t d[N];
+    for (int i = 0; i < N; ++i) d[i] = cur[i] - last[i];
+    std::copy(cur, cur + N, last);
     lastT = t;
     if (dt <= 0.05) return "starting...";
     double lat, interval, period;
     int lock;
-    bool arrival;
+    bool arrival, enabled;
     {
         std::lock_guard<std::mutex> lk(mu_);
         lat = latencyEma_ * 1e-6;
@@ -590,16 +591,20 @@ std::string Presenter::stats() const {
         period = presentPeriodEma_;
         lock = pacer_.lock_factor();
         arrival = useArrivalTime_;
+        enabled = opt_.enabled;
     }
-    const double pres = double(std::max<uint64_t>(d[2], 1));
+    const double pres = double(std::max<uint64_t>(d[Pres], 1));
     auto pct = [&](uint64_t v) { return 100.0 * double(v) / pres; };
-    char buf[384];
+    char buf[448];
     std::snprintf(buf, sizeof buf,
-                  "game %.0f fps | out %.0f fps (panel %.0f Hz) | gen %.0f%% | x%d\n"
-                  "ingest %.1f ms | lag %.0f ms%s | pass %.0f%% early %.0f%% late %.0f%% miss %.0f%% dup %.0f/s",
-                  double(d[0] - d[1]) / dt, double(d[2]) / dt, period > 0 ? 1e9 / period : 0.0, pct(d[3]), lock,
-                  double(c_.ingest_us.load()) / 1000.0, lat + interval * 1e-6, arrival ? " (arrival)" : "", pct(d[4]),
-                  pct(d[5]), pct(d[6]), pct(d[7]), double(d[1]) / dt);
+                  "%sgame %.0f fps | out %.0f fps (panel %.0f Hz) | x%d\n"
+                  "shown: gen %.0f%% real %.0f%% pass %.0f%% paused %.0f%% none %.0f%%\n"
+                  "real because: early %.0f%% late %.0f%% miss %.0f%% | ingest %.1f ms | lag %.0f ms%s | dup %.0f/s",
+                  enabled ? "" : "PAUSED - tap Resume in the notification\n", double(d[Cap] - d[Dup]) / dt,
+                  double(d[Pres]) / dt, period > 0 ? 1e9 / period : 0.0, lock, pct(d[Gen]), pct(d[Real]), pct(d[Pass]),
+                  pct(d[Paused]), pct(d[None]), pct(d[Early]), pct(d[Late]), pct(d[Miss]),
+                  double(c_.ingest_us.load()) / 1000.0, lat + interval * 1e-6, arrival ? " (arrival)" : "",
+                  double(d[Dup]) / dt);
     return buf;
 }
 

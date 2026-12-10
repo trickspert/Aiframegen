@@ -36,7 +36,7 @@ struct Options {
 struct Counters {
     std::atomic<uint64_t> captured{0}, duplicates{0}, presented{0}, generated{0}, real{0}, ingest_us{0};
     // Why a refresh did not show a generated frame (diagnostics for the stats line).
-    std::atomic<uint64_t> passthrough{0}, early{0}, starved{0}, degraded{0}, empty{0};
+    std::atomic<uint64_t> passthrough{0}, early{0}, starved{0}, degraded{0}, paused{0}, none{0};
 };
 
 class Presenter {

@@ -168,7 +168,7 @@ public class MainActivity extends Activity {
         String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         boolean overlay = enabled != null && enabled.contains(comp);
         status.setText("Overlay service: " + (overlay ? "enabled" : "NOT enabled (step 1)")
-                + "\nFrame generation: " + (Engine.running() ? "running — " + Engine.stats() : "stopped")
+                + "\nFrame generation: " + (Engine.running() ? "running (live stats are on the game overlay)" : "stopped")
                 + "\nGenerated frames: " + (Prefs.enabled(this) ? "on" : "paused (pass-through)"));
         status.setTextColor(overlay ? Color.rgb(60, 180, 90) : Color.rgb(230, 120, 40));
         String pkg = OverlayService.lastForegroundPkg;
