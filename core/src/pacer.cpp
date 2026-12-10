@@ -33,11 +33,13 @@ FramePlan Pacer::plan(int64_t display_ns) const {
         const Entry& e = hist_.size() == 1 ? hist_.back() : hist_.front();
         p.kind = FramePlan::Real;
         p.a_id = p.b_id = e.id;
+        p.early = hist_.size() > 1;
         return p;
     }
     if (r >= hist_.back().t) {  // starved: never extrapolate, hold the newest frame
         p.kind = FramePlan::Real;
         p.a_id = p.b_id = hist_.back().id;
+        p.starved = true;
         return p;
     }
     for (size_t i = 0; i + 1 < hist_.size(); ++i) {

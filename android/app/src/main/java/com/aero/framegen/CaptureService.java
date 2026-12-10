@@ -106,6 +106,10 @@ public class CaptureService extends Service {
         display = projection.createVirtualDisplay("AeroFrameGen", w, h, m.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, input, null, handler);
         Log.i(TAG, "capturing " + w + "x" + h);
+        if (Prefs.forceHz(this)) {
+            final int hz = Prefs.refresh(this);
+            new Thread(() -> Log.i(TAG, "force " + hz + " Hz with root: " + RootHelper.forceRefresh(this, hz))).start();
+        }
         return START_NOT_STICKY;
     }
 
@@ -117,6 +121,7 @@ public class CaptureService extends Service {
 
     @Override
     public void onDestroy() {
+        new Thread(() -> RootHelper.restoreRefresh(getApplicationContext())).start();
         if (display != null) display.release();
         display = null;
         Engine.stop();

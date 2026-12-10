@@ -1,9 +1,12 @@
 // CPU reference tests: motion recovery, interpolation quality vs. naive blend,
 // HUD preservation, scene-cut fallback and frame pacing.
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <vector>
 
+#include "afg/frame_store.hpp"
 #include "afg/framegen.hpp"
 #include "afg/pacer.hpp"
 #include "check.hpp"
@@ -213,6 +216,152 @@ TEST(pacer_realtime_simulation_60_to_120) {
     CHECK_MSG(std::abs(gen - real) <= (gen + real) / 10, "gen %d real %d", gen, real);
     CHECK(evenPhase == gen);
     CHECK(std::fabs(lastT - 0.5f) < 1e-6f);
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end pacing simulation that mirrors the Android presenter: a game
+// renders at `game_fps`, the virtual display composes at `vd_hz` (repeats are
+// duplicates), a serial ingest worker takes `ingest_ms` per capture and only
+// ever grabs the newest one, and a `display_hz` render loop shows whatever
+// FrameStore/resolve() allow. Capture timestamps can carry an offset (some
+// producers stamp the expected present time, i.e. the future).
+struct SimResult {
+    int gen = 0, real = 0, none = 0, degraded = 0, backwards = 0, lock = 0;
+    int old_policy_gen = 0;  // what the first APK did: only the newest pair
+    double gen_pct() const { return 100.0 * gen / std::max(1, gen + real + none); }
+};
+
+static SimResult simulate(double game_fps, double vd_hz, double ingest_ms, double display_hz, double ts_offset_ms,
+                          double seconds = 4.0) {
+    const int64_t ms = 1'000'000;
+    const int64_t P = int64_t(1e9 / display_hz), VD = int64_t(1e9 / vd_hz), G = int64_t(1e9 / game_fps);
+    const int64_t cost = int64_t(ingest_ms * ms), off = int64_t(ts_offset_ms * ms), end = int64_t(seconds * 1e9);
+    Pacer pacer;
+    pacer.set_display_period(P);
+    FrameStore fs;
+    std::vector<int64_t> ts_of(1, 0);  // id -> pacer timestamp
+    SimResult r;
+    double lat_ema = 0;
+    // Virtual display compositions: one per VD vsync, content = newest game frame.
+    struct Cap { int64_t avail, ts; int64_t frame; };
+    std::vector<Cap> caps;
+    for (int64_t t = 0; t < end; t += VD) {
+        const int64_t frame = t / G;  // newest game frame finished by t
+        caps.push_back({t + 2 * ms, frame * G + off, frame});
+    }
+    size_t next_cap = 0;
+    int64_t busy_until = 0, last_frame = -1;
+    bool in_flight = false;
+    Cap cur{};
+    uint64_t next_id = 1;
+    double last_content = -1e30;
+    for (int64_t now = 0; now < end; now += P / 4) {
+        // Ingest worker.
+        if (in_flight && now >= busy_until) {
+            in_flight = false;
+            const double lat = double(busy_until - cur.ts);
+            lat_ema = lat_ema == 0 ? lat : lat_ema + 0.1 * (lat - lat_ema);
+            pacer.set_margin(int64_t(lat_ema) + 2 * ms);
+            if (cur.frame == last_frame) {
+                fs.discard();
+            } else {
+                last_frame = cur.frame;
+                const uint64_t id = next_id++;
+                fs.commit(id);
+                ts_of.push_back(cur.ts);
+                if (!pacer.on_source_frame(id, cur.ts)) { pacer.reset(); fs.reset(); pacer.on_source_frame(id, cur.ts); }
+            }
+        }
+        if (!in_flight) {
+            size_t pick = SIZE_MAX;
+            while (next_cap < caps.size() && caps[next_cap].avail <= now) pick = next_cap++;  // acquireLatest
+            if (pick != SIZE_MAX) {
+                cur = caps[pick];
+                fs.begin();
+                in_flight = true;
+                busy_until = now + cost;
+            }
+        }
+        // Display refresh.
+        if (now % P >= P / 4 || now < 300 * ms) continue;
+        const FramePlan plan = pacer.plan(now);
+        const Resolved rs = resolve(plan, fs);
+        if (plan.kind == FramePlan::Generated) {
+            // First APK: 3 slots / 2 pairs, generate only from the newest pair.
+            if (plan.b_id == fs.newest_id() && fs.pair_of(plan.a_id, plan.b_id) >= 0) r.old_policy_gen++;
+        }
+        r.degraded += rs.degraded;
+        double content;
+        if (rs.kind == Resolved::Generated) {
+            ++r.gen;
+            content = double(ts_of[rs.id_a]) + rs.t * double(ts_of[rs.id_b] - ts_of[rs.id_a]);
+        } else if (rs.kind == Resolved::Real) {
+            ++r.real;
+            content = double(ts_of[rs.id_a]);
+        } else {
+            ++r.none;
+            continue;
+        }
+        if (content < last_content - 1.0) ++r.backwards;
+        last_content = std::max(last_content, content);
+    }
+    r.lock = pacer.lock_factor();
+    std::printf("  game %.0f fps, ingest %.1f ms, display %.0f Hz, ts %+.0f ms: gen %.1f%% (first APK policy %.1f%%), "
+                "degraded %d, backwards %d, lock x%d\n",
+                game_fps, ingest_ms, display_hz, ts_offset_ms, r.gen_pct(),
+                100.0 * r.old_policy_gen / std::max(1, r.gen + r.real + r.none), r.degraded, r.backwards, r.lock);
+    return r;
+}
+
+TEST(frame_store_keeps_previous_pair) {
+    FrameStore fs;
+    for (uint64_t id = 1; id <= 3; ++id) {
+        fs.begin();
+        fs.commit(id);
+    }
+    CHECK(fs.pair_of(1, 2) >= 0 && fs.pair_of(2, 3) >= 0);
+    CHECK(fs.slot_of(1) >= 0 && fs.slot_of(2) >= 0 && fs.slot_of(3) >= 0);
+    fs.begin();    // a duplicate uses the spare slot/pair: nothing visible is lost
+    fs.discard();
+    CHECK(fs.pair_of(1, 2) >= 0 && fs.pair_of(2, 3) >= 0 && fs.slot_of(1) >= 0);
+    fs.begin();
+    fs.commit(4);  // spare slot
+    CHECK(fs.pair_of(1, 2) >= 0 && fs.pair_of(2, 3) >= 0 && fs.pair_of(3, 4) >= 0);
+    fs.begin();    // frame 5 takes frame 1's slot and the (1,2) pair
+    CHECK(fs.slot_of(1) < 0 && fs.pair_of(1, 2) < 0);
+    CHECK(fs.pair_of(2, 3) >= 0 && fs.pair_of(3, 4) >= 0);  // usable while 5 is processed
+    fs.commit(5);
+    const auto& p = fs.pair(fs.pair_of(4, 5));
+    CHECK(p.slot_a == fs.slot_of(4) && p.slot_b == fs.slot_of(5));
+    CHECK(fs.slot_or_nearest(1) == fs.slot_of(2));  // too old: oldest held
+}
+
+TEST(pipeline_sim_60fps_game_120hz) {
+    const SimResult r = simulate(60, 120, 3.0, 120, 0);
+    CHECK(r.backwards == 0);
+    CHECK(r.none == 0);
+    CHECK_MSG(r.gen_pct() > 45.0, "gen %.1f%%", r.gen_pct());
+    CHECK(r.lock == 2);
+}
+
+TEST(pipeline_sim_slow_ingest_drops_frames) {
+    // The first on-device run: ingest ~19.5 ms, so captures get dropped.
+    const SimResult r = simulate(60, 120, 19.5, 120, 0);
+    CHECK(r.backwards == 0);
+    CHECK_MSG(r.gen_pct() > 40.0, "gen %.1f%%", r.gen_pct());
+}
+
+TEST(pipeline_sim_40fps_game_with_duplicates) {
+    const SimResult r = simulate(40, 120, 3.0, 120, 0);
+    CHECK(r.backwards == 0);
+    CHECK_MSG(r.gen_pct() > 55.0, "gen %.1f%%", r.gen_pct());
+    CHECK(r.lock == 3);
+}
+
+TEST(pipeline_sim_future_timestamps) {
+    const SimResult r = simulate(60, 120, 3.0, 120, 12.0);
+    CHECK(r.backwards == 0);
+    CHECK_MSG(r.gen_pct() > 45.0, "gen %.1f%%", r.gen_pct());
 }
 
 int main() { return afg::test::run_all(); }

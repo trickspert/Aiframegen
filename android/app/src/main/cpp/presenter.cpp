@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "AeroFG", __VA_ARGS__)
@@ -108,11 +109,11 @@ bool Presenter::init(int capW, int capH, std::string* err) {
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     vkCreateFence(dev_, &fci, nullptr, &ingestFence_);
     fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-    VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (Frame& f : frames_) {
         vkAllocateCommandBuffers(dev_, &ai, &f.cb);
         vkCreateFence(dev_, &fci, nullptr, &f.fence);
-        vkCreateSemaphore(dev_, &sci, nullptr, &f.acquired);
+        VkFenceCreateInfo afci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        vkCreateFence(dev_, &afci, nullptr, &f.acquired);
     }
 
     pacer_ = afg::Pacer(afg::PacerConfig{});
@@ -141,7 +142,7 @@ void Presenter::shutdown() {
         release_imports();
         for (Frame& f : frames_) {
             if (f.fence) vkDestroyFence(dev_, f.fence, nullptr);
-            if (f.acquired) vkDestroySemaphore(dev_, f.acquired, nullptr);
+            if (f.acquired) vkDestroyFence(dev_, f.acquired, nullptr);
             f = Frame{};
         }
         if (ingestFence_) vkDestroyFence(dev_, ingestFence_, nullptr);
@@ -258,20 +259,18 @@ void Presenter::handle_image() {
     AImage_getHardwareBuffer(image, &ahb);
     int64_t ts = 0;
     AImage_getTimestamp(image, &ts);
-    if (ts <= 0 || ts > t0 + 1'000'000'000 || ts < t0 - 1'000'000'000) ts = t0;  // unknown timebase: use arrival
 
     Imported* im = ahb ? import(ahb) : nullptr;
     if (!im) {
         AImage_delete(image);
         return;
     }
-    int slot = 0, pair = 0;
-    bool havePrev = false;
+    afg::FrameStore::Ingest in;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        while (slot == slotA_ || slot == slotB_) ++slot;
-        pair = 1 - pairCur_;
-        havePrev = slotB_ >= 0;
+        // Reserve before submitting: the render thread stops using the slot/pair
+        // being overwritten; everything it already submitted runs first (same queue).
+        in = store_.begin();
         VkCommandBuffer cb = ingestCb_;
         vkResetCommandBuffer(cb, 0);
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -288,10 +287,10 @@ void Presenter::handle_image() {
         b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
                              nullptr, 1, &b);
-        eng_.cmd_ingest(cb, im->set, slot);
-        if (havePrev) {
-            eng_.cmd_estimate(cb, slotB_, slot, pair);
-            eng_.cmd_readback_stats(cb, pair);
+        eng_.cmd_ingest(cb, im->set, in.slot);
+        if (in.estimate) {
+            eng_.cmd_estimate(cb, in.prev_slot, in.slot, in.pair);
+            eng_.cmd_readback_stats(cb, in.pair);
         }
         std::swap(b.srcQueueFamilyIndex, b.dstQueueFamilyIndex);
         b.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -306,6 +305,7 @@ void Presenter::handle_image() {
         si.pCommandBuffers = &cb;
         if (vkQueueSubmit(queue_, 1, &si, ingestFence_) != VK_SUCCESS) {
             LOGE("ingest submit failed");
+            store_.discard();
             AImage_delete(image);
             return;
         }
@@ -317,31 +317,33 @@ void Presenter::handle_image() {
     c_.ingest_us = uint64_t((done - t0) / 1000);
 
     std::lock_guard<std::mutex> lk(mu_);
-    // Frames become usable `done - ts` after their capture timestamp; the render
-    // point must trail the newest frame by at least that, or we would always be
-    // "starved" and only ever show the newest real frame.
-    const double lat = double(done - ts);
-    latencyEma_ = latencyEma_ <= 0 ? lat : latencyEma_ + 0.1 * (lat - latencyEma_);
-    pacer_.set_margin(int64_t(latencyEma_) + 2'000'000);
-    if (!havePrev) {
-        slotB_ = slot;
-        idB_ = nextId_++;
-        pacer_.on_source_frame(idB_, ts);
-        return;
-    }
-    const auto st = eng_.read_stats(pair);
-    if (afg::is_duplicate(st.max_zcost)) {  // game did not render a new frame
+    if (in.estimate && afg::is_duplicate(eng_.read_stats(in.pair).max_zcost)) {  // game did not render a new frame
+        store_.discard();
         c_.duplicates++;
         return;
     }
-    slotA_ = slotB_;
-    idA_ = idB_;
-    slotB_ = slot;
-    idB_ = nextId_++;
-    pairCur_ = pair;
-    if (!pacer_.on_source_frame(idB_, ts)) {
+    // Timebase: capture timestamps are normally CLOCK_MONOTONIC and slightly in
+    // the past. If they are far off or go backwards, pace on arrival time instead.
+    const bool tsUsable = ts > 0 && std::llabs(t0 - ts) < 1'000'000'000;
+    const double off = tsUsable ? double(t0 - ts) : 0.0;
+    tsOffsetEma_ = nextId_ == 1 ? off : tsOffsetEma_ + 0.1 * (off - tsOffsetEma_);
+    if (!useArrivalTime_ && (!tsUsable || tsOffsetEma_ < -50e6 || tsOffsetEma_ > 150e6)) {
+        LOGI("capture timestamps unusable (offset %.1f ms): pacing on arrival time", tsOffsetEma_ * 1e-6);
+        useArrivalTime_ = true;
+    }
+    const int64_t pts = useArrivalTime_ ? t0 : ts;
+    // Frames become usable `done - pts` after their timestamp; the render point
+    // must trail the newest frame by at least that.
+    const double lat = double(done - pts);
+    latencyEma_ = latencyEma_ <= 0 ? lat : latencyEma_ + 0.1 * (lat - latencyEma_);
+    pacer_.set_margin(std::clamp(int64_t(latencyEma_) + 2'000'000, int64_t(2'000'000), int64_t(80'000'000)));
+    const uint64_t id = nextId_++;
+    store_.commit(id);
+    if (!pacer_.on_source_frame(id, pts)) {  // timestamp went backwards
+        LOGI("non-monotonic capture timestamp: pacing on arrival time");
+        useArrivalTime_ = true;
         pacer_.reset();
-        pacer_.on_source_frame(idB_, ts);
+        pacer_.on_source_frame(id, t0);
     }
 }
 
@@ -430,8 +432,14 @@ bool Presenter::create_swapchain(std::string* err) {
     for (auto& s : scRendered_) vkCreateSemaphore(dev_, &semi, nullptr, &s);
     scFormat_ = fmt.format;
     scExtent_ = ext;
-    if (__builtin_available(android 30, *))
+    // Ask the compositor for our refresh rate, and to switch even if it is not seamless.
+    if (__builtin_available(android 31, *))
+        ANativeWindow_setFrameRateWithChangeStrategy(outWin_, opt_.refresh_hz, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                                                     ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS);
+    else if (__builtin_available(android 30, *))
         ANativeWindow_setFrameRate(outWin_, opt_.refresh_hz, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+    presentPeriodEma_ = 0;
+    lastPresentNs_ = 0;
     LOGI("swapchain %ux%u, %u images, format %d, alpha %d", ext.width, ext.height, ic, int(fmt.format), int(alpha));
     return true;
 }
@@ -455,27 +463,36 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
                       VK_ACCESS_TRANSFER_WRITE_BIT);
     scInitialized_[idx] = true;
 
+    // Lock to the refresh rate the panel actually runs at, not the one we asked for.
+    const double period = presentPeriodEma_ > 0 ? presentPeriodEma_ : 1e9 / std::max(opt_.refresh_hz, 30.f);
+    pacer_.set_display_period(int64_t(period));
     // Plan against "now": a constant display offset shifts every frame equally,
     // so it does not affect smoothness; only the lag behind the newest frame does.
-    pacer_.set_display_period(int64_t(1e9 / std::max(opt_.refresh_hz, 30.f)));
     const afg::FramePlan plan = pacer_.plan(now_ns());
-    if (!opt_.enabled || plan.kind == afg::FramePlan::None || slotB_ < 0) {
+    const afg::Resolved rs = afg::resolve(plan, store_);
+    // No gain when the panel is not clearly faster than the game (e.g. 60 Hz
+    // panel, 60 fps game): show the game directly, without the added latency.
+    const bool noHeadroom = pacer_.size() >= 2 && double(pacer_.interval_ns()) < 1.25 * period;
+    if (!opt_.enabled || noHeadroom || rs.kind == afg::Resolved::None) {
+        (opt_.enabled && noHeadroom ? c_.passthrough : c_.empty)++;
         VkClearColorValue clear{};  // fully transparent: the game shows through
         VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &r);
     } else {
         VkImage src;
         uint32_t layer;
-        const bool gen = plan.kind == afg::FramePlan::Generated && slotA_ >= 0 && plan.a_id == idA_ && plan.b_id == idB_;
-        if (gen) {
-            eng_.cmd_synth(cb, slotA_, slotB_, plan.t, opt_.debug_tint, pairCur_);
+        if (rs.kind == afg::Resolved::Generated) {
+            eng_.cmd_synth(cb, rs.slot_a, rs.slot_b, rs.t, opt_.debug_tint, rs.pair);
             src = eng_.output_image();
             layer = 0;
             c_.generated++;
         } else {
             src = eng_.ring_image();
-            layer = uint32_t((plan.a_id == idA_ && slotA_ >= 0) ? slotA_ : slotB_);
+            layer = uint32_t(rs.slot_a);
             c_.real++;
+            if (plan.early) c_.early++;
+            if (plan.starved) c_.starved++;
+            if (rs.degraded) c_.degraded++;
         }
         vkx::barrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                      VK_ACCESS_TRANSFER_READ_BIT);
@@ -496,7 +513,10 @@ void Presenter::render_loop() {
         Frame& f = frames_[fi];
         vkWaitForFences(dev_, 1, &f.fence, VK_TRUE, UINT64_MAX);
         uint32_t idx = 0;
-        VkResult r = vkAcquireNextImageKHR(dev_, swapchain_, 500'000'000, f.acquired, VK_NULL_HANDLE, &idx);
+        // Acquire with a fence and wait for it here on the CPU. Waiting on a
+        // semaphore inside the queue instead would stall every later submission
+        // on it, including capture ingest, until the compositor frees the buffer.
+        VkResult r = vkAcquireNextImageKHR(dev_, swapchain_, 500'000'000, VK_NULL_HANDLE, f.acquired, &idx);
         if (r == VK_ERROR_OUT_OF_DATE_KHR) {
             std::lock_guard<std::mutex> lk(mu_);
             destroy_swapchain();
@@ -511,6 +531,15 @@ void Presenter::render_loop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
+        vkWaitForFences(dev_, 1, &f.acquired, VK_TRUE, 1'000'000'000);
+        vkResetFences(dev_, 1, &f.acquired);
+        // FIFO: image availability follows the panel's refresh, so this measures it.
+        const int64_t t = now_ns();
+        if (lastPresentNs_) {
+            const double d = double(t - lastPresentNs_);
+            if (d > 2e6 && d < 50e6) presentPeriodEma_ = presentPeriodEma_ <= 0 ? d : presentPeriodEma_ + 0.05 * (d - presentPeriodEma_);
+        }
+        lastPresentNs_ = t;
         vkResetFences(dev_, 1, &f.fence);
         std::lock_guard<std::mutex> lk(mu_);
         vkResetCommandBuffer(f.cb, 0);
@@ -519,11 +548,7 @@ void Presenter::render_loop() {
         vkBeginCommandBuffer(f.cb, &bi);
         record_present(f.cb, idx);
         vkEndCommandBuffer(f.cb);
-        const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.waitSemaphoreCount = 1;
-        si.pWaitSemaphores = &f.acquired;
-        si.pWaitDstStageMask = &waitStage;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &f.cb;
         si.signalSemaphoreCount = 1;
@@ -543,25 +568,38 @@ void Presenter::render_loop() {
 }
 
 std::string Presenter::stats() const {
+    // Deltas since the previous call (one caller: the overlay, every 500 ms).
     static int64_t lastT = 0;
-    static uint64_t lastCap = 0, lastDup = 0, lastPres = 0, lastGen = 0;
+    static uint64_t last[10] = {};
     const int64_t t = now_ns();
     const double dt = lastT ? double(t - lastT) * 1e-9 : 0;
-    const uint64_t cap = c_.captured, dup = c_.duplicates, pres = c_.presented, gen = c_.generated;
-    char buf[256];
-    if (dt > 0.05) {
-        const double src = double((cap - lastCap) - (dup - lastDup)) / dt;
-        std::snprintf(buf, sizeof buf, "src %.0f fps | out %.0f fps | gen %.0f%% | ingest %.1f ms",
-                      src, double(pres - lastPres) / dt, pres > lastPres ? 100.0 * double(gen - lastGen) / double(pres - lastPres) : 0.0,
-                      double(c_.ingest_us.load()) / 1000.0);
-    } else {
-        std::snprintf(buf, sizeof buf, "starting...");
-    }
+    const uint64_t cur[10] = {c_.captured, c_.duplicates, c_.presented, c_.generated, c_.passthrough,
+                              c_.early,    c_.starved,    c_.degraded,  c_.empty,     c_.real};
+    uint64_t d[10];
+    for (int i = 0; i < 10; ++i) d[i] = cur[i] - last[i];
+    std::copy(cur, cur + 10, last);
     lastT = t;
-    lastCap = cap;
-    lastDup = dup;
-    lastPres = pres;
-    lastGen = gen;
+    if (dt <= 0.05) return "starting...";
+    double lat, interval, period;
+    int lock;
+    bool arrival;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        lat = latencyEma_ * 1e-6;
+        interval = double(pacer_.interval_ns());
+        period = presentPeriodEma_;
+        lock = pacer_.lock_factor();
+        arrival = useArrivalTime_;
+    }
+    const double pres = double(std::max<uint64_t>(d[2], 1));
+    auto pct = [&](uint64_t v) { return 100.0 * double(v) / pres; };
+    char buf[384];
+    std::snprintf(buf, sizeof buf,
+                  "game %.0f fps | out %.0f fps (panel %.0f Hz) | gen %.0f%% | x%d\n"
+                  "ingest %.1f ms | lag %.0f ms%s | pass %.0f%% early %.0f%% late %.0f%% miss %.0f%% dup %.0f/s",
+                  double(d[0] - d[1]) / dt, double(d[2]) / dt, period > 0 ? 1e9 / period : 0.0, pct(d[3]), lock,
+                  double(c_.ingest_us.load()) / 1000.0, lat + interval * 1e-6, arrival ? " (arrival)" : "", pct(d[4]),
+                  pct(d[5]), pct(d[6]), pct(d[7]), double(d[1]) / dt);
     return buf;
 }
 

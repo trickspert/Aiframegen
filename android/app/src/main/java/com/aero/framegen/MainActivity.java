@@ -101,7 +101,10 @@ public class MainActivity extends Activity {
             Engine.applyOptions(this);
         });
         col.addView(hz);
-        col.addView(text("Best results: cap the game at half this rate (e.g. 60 FPS game -> 120 Hz output).", 12));
+        col.addView(text("Best results: cap the game at half this rate (e.g. 60 FPS game -> 120 Hz output). "
+                + "If the stats line shows \"screen 60 Hz\", the phone is holding the panel at 60: set Display > Motion "
+                + "smoothness to High, and in Game Booster turn off any frame-rate or refresh-rate limit for the game.", 12));
+        col.addView(check("Force high refresh with root while running (restored on Stop)", Prefs.FORCE_HZ, true));
 
         header("3. Games");
         col.addView(check("Run over every app (not only the games below)", Prefs.ALL_APPS, false));

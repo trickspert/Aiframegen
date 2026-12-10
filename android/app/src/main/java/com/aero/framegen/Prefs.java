@@ -14,6 +14,8 @@ final class Prefs {
     static final String ALL_APPS = "all_apps";      // run over any app, not only known games
     static final String EXTRA_PKGS = "extra_pkgs";  // comma-separated package names
     static final String TOUCH_SAFE = "touch_safe";  // window alpha 0.8 fallback for touch pass-through
+    static final String FORCE_HZ = "force_hz";      // root: raise the system minimum refresh rate while running
+    static final String SAVED_MIN_HZ = "saved_min_hz", SAVED_PEAK_HZ = "saved_peak_hz";  // values to restore
 
     static final float[] CAPTURE_SCALE = {0.5f, 0.67f, 1.0f};
     static final String[] QUALITY_NAMES = {"Performance (50% capture)", "Balanced (67% capture)", "Quality (100% capture)"};
@@ -33,4 +35,5 @@ final class Prefs {
     static boolean allApps(Context c) { return get(c).getBoolean(ALL_APPS, false); }
     static String extraPkgs(Context c) { return get(c).getString(EXTRA_PKGS, ""); }
     static boolean touchSafe(Context c) { return get(c).getBoolean(TOUCH_SAFE, false); }
+    static boolean forceHz(Context c) { return get(c).getBoolean(FORCE_HZ, true); }
 }

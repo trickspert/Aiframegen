@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "afg/frame_store.hpp"
 #include "afg/pacer.hpp"
 #include "afg_vk/context.hpp"
 #include "afg_vk/engine.hpp"
@@ -34,6 +35,8 @@ struct Options {
 
 struct Counters {
     std::atomic<uint64_t> captured{0}, duplicates{0}, presented{0}, generated{0}, real{0}, ingest_us{0};
+    // Why a refresh did not show a generated frame (diagnostics for the stats line).
+    std::atomic<uint64_t> passthrough{0}, early{0}, starved{0}, degraded{0}, empty{0};
 };
 
 class Presenter {
@@ -56,8 +59,8 @@ private:
     };
     struct Frame {
         VkCommandBuffer cb = VK_NULL_HANDLE;
-        VkFence fence = VK_NULL_HANDLE;
-        VkSemaphore acquired = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;    // GPU work of this frame finished
+        VkFence acquired = VK_NULL_HANDLE; // swapchain image free (waited on the CPU, see render_loop)
     };
 
     bool create_device(std::string* err);
@@ -91,10 +94,14 @@ private:
 
     // Shared state, guarded by mu_ (also serialises all queue access).
     mutable std::mutex mu_;
-    int slotA_ = -1, slotB_ = -1, pairCur_ = 0;
-    uint64_t idA_ = 0, idB_ = 0, nextId_ = 1;
+    afg::FrameStore store_;
+    uint64_t nextId_ = 1;
     afg::Pacer pacer_;
-    double latencyEma_ = 0;  // capture timestamp -> frame usable, ns
+    double latencyEma_ = 0;   // capture timestamp -> frame usable, ns
+    double tsOffsetEma_ = 0;  // arrival - capture timestamp, ns (diagnostics + timebase check)
+    bool useArrivalTime_ = false;
+    double presentPeriodEma_ = 0;  // measured refresh period of the output, ns
+    int64_t lastPresentNs_ = 0;
     Options opt_;
 
     // Output

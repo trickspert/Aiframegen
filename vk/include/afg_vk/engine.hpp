@@ -26,8 +26,8 @@ namespace vkx {
 
 class FrameGenEngine {
 public:
-    static constexpr int kRing = 3;
-    static constexpr int kPairs = 2;
+    static constexpr int kRing = 4;   // must match afg::FrameStore::kSlots
+    static constexpr int kPairs = 3;  // must match afg::FrameStore::kPairs
 
     struct EstimateStats {
         float mean_cost = 0, scene_score = 0, mean_zcost = 0;

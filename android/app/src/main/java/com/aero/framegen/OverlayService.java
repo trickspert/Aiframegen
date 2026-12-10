@@ -3,10 +3,12 @@ package com.aero.framegen;
 import android.accessibilityservice.AccessibilityService;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -37,7 +39,8 @@ public class OverlayService extends AccessibilityService implements Engine.Liste
         @Override
         public void run() {
             if (statsView != null && shown) {
-                statsView.setText(Engine.stats());
+                Display d = defaultDisplay();
+                statsView.setText(Engine.stats() + (d != null ? String.format(" | screen %.0f Hz", d.getRefreshRate()) : ""));
                 main.postDelayed(this, 500);
             }
         }
@@ -89,7 +92,14 @@ public class OverlayService extends AccessibilityService implements Engine.Liste
         else
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         if (Prefs.touchSafe(this)) lp.alpha = 0.8f;  // fallback if a ROM still blocks touches
+        // Ask for the high refresh mode itself. Our window is the top-most one, so
+        // the window manager takes its preference before the game's (which may ask for 60).
         lp.preferredRefreshRate = Prefs.refresh(this);
+        Display.Mode mode = bestMode(Prefs.refresh(this));
+        if (mode != null) {
+            lp.preferredDisplayModeId = mode.getModeId();
+            Log.i(TAG, "requesting display mode " + mode.getModeId() + " (" + mode.getRefreshRate() + " Hz)");
+        }
 
         root = new FrameLayout(this);
         SurfaceView sv = new SurfaceView(this);
@@ -129,6 +139,27 @@ public class OverlayService extends AccessibilityService implements Engine.Liste
             Log.e(TAG, "addView failed", ex);
             root = null;
         }
+    }
+
+    private Display defaultDisplay() {
+        DisplayManager dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        return dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+    }
+
+    /** Highest refresh mode <= target at the current resolution (else the lowest above it). */
+    private Display.Mode bestMode(float target) {
+        Display d = defaultDisplay();
+        if (d == null) return null;
+        Display.Mode cur = d.getMode(), best = null;
+        for (Display.Mode m : d.getSupportedModes()) {
+            if (m.getPhysicalWidth() != cur.getPhysicalWidth() || m.getPhysicalHeight() != cur.getPhysicalHeight()) continue;
+            float r = m.getRefreshRate();
+            if (best == null) { best = m; continue; }
+            float b = best.getRefreshRate();
+            boolean rOk = r <= target + 1, bOk = b <= target + 1;
+            if ((rOk && !bOk) || (rOk && r > b) || (!rOk && !bOk && r < b)) best = m;
+        }
+        return best;
     }
 
     private void hide() {

@@ -27,6 +27,9 @@ struct FramePlan {
     uint64_t a_id = 0;  // earlier source frame
     uint64_t b_id = 0;  // later source frame (== a_id for Real)
     float t = 0.f;      // phase between a and b
+    // Diagnostics: why a Real frame was chosen instead of interpolating.
+    bool early = false;    // render point older than the history (delay too large)
+    bool starved = false;  // render point past the newest frame (next frame late)
 };
 
 class Pacer {

@@ -40,6 +40,33 @@ final class RootHelper {
         return c.getPackageName() + "/" + OverlayService.class.getName();
     }
 
+    /**
+     * Raises the system refresh-rate floor and ceiling (AOSP settings
+     * min_refresh_rate / peak_refresh_rate) so a game's or the system's 60 Hz
+     * request cannot pull the panel down while frame generation runs. The old
+     * values are saved and put back by {@link #restoreRefresh}. Whether One UI
+     * honours these keys is not verified: the stats line shows the real rate.
+     */
+    static boolean forceRefresh(Context c, int hz) {
+        String min = run("settings get system min_refresh_rate");
+        String peak = run("settings get system peak_refresh_rate");
+        if (min == null || peak == null) return false;
+        android.content.SharedPreferences p = Prefs.get(c);
+        if (!p.contains(Prefs.SAVED_MIN_HZ))  // keep the user's original across restarts
+            p.edit().putString(Prefs.SAVED_MIN_HZ, min.trim()).putString(Prefs.SAVED_PEAK_HZ, peak.trim()).apply();
+        String v = hz + ".0";
+        return run("settings put system peak_refresh_rate " + v + " && settings put system min_refresh_rate " + v) != null;
+    }
+
+    static void restoreRefresh(Context c) {
+        android.content.SharedPreferences p = Prefs.get(c);
+        if (!p.contains(Prefs.SAVED_MIN_HZ)) return;
+        String min = p.getString(Prefs.SAVED_MIN_HZ, "null"), peak = p.getString(Prefs.SAVED_PEAK_HZ, "null");
+        String cmd = (min.equals("null") || min.isEmpty() ? "settings delete system min_refresh_rate" : "settings put system min_refresh_rate " + min)
+                + " ; " + (peak.equals("null") || peak.isEmpty() ? "settings delete system peak_refresh_rate" : "settings put system peak_refresh_rate " + peak);
+        if (run(cmd) != null) p.edit().remove(Prefs.SAVED_MIN_HZ).remove(Prefs.SAVED_PEAK_HZ).apply();
+    }
+
     /** Adds our accessibility service to the enabled list without removing others. */
     static boolean enableOverlayService(Context c) {
         String comp = component(c);
