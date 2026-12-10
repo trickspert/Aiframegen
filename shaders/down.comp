@@ -1,0 +1,18 @@
+#version 450
+// Pyramid level k -> k+1 (2x2 box, clamp-to-edge).
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {
+    int iw, ih, ioff;
+    int ow, oh, ooff;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.ow || p.y >= pc.oh) return;
+    float s = plane_at(pc.ioff, pc.iw, pc.ih, 2 * p.x, 2 * p.y) + plane_at(pc.ioff, pc.iw, pc.ih, 2 * p.x + 1, 2 * p.y) +
+              plane_at(pc.ioff, pc.iw, pc.ih, 2 * p.x, 2 * p.y + 1) + plane_at(pc.ioff, pc.iw, pc.ih, 2 * p.x + 1, 2 * p.y + 1);
+    pyr[pc.ooff + p.y * pc.ow + p.x] = s * 0.25;
+}

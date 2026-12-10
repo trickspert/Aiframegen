@@ -1,0 +1,47 @@
+#version 450
+// Cost-verified 3x3 vector median. Also stores the zero-motion cost and, when
+// accumulate != 0, adds scene statistics for the scene-cut decision.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {
+    int lw, lh, gw, gh;
+    int offA, offB;
+    int inOff, outOff;
+    float slack;
+    int accumulate;
+} pc;
+
+const float kSceneEps = 0.002;
+const float kSceneRatioMax = 4.0;
+
+void main() {
+    ivec2 b = ivec2(gl_GlobalInvocationID.xy);
+    if (b.x >= pc.gw || b.y >= pc.gh) return;
+    vec2 n[9];
+    int k = 0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) n[k++] = flow_at(pc.inOff, pc.gw, pc.gh, b.x + dx, b.y + dy).xy;
+    float best = 3.4e38;
+    vec2 med = n[4];
+    for (int a = 0; a < 9; ++a) {
+        float d = 0.0;
+        for (int c = 0; c < 9; ++c) d += l1(n[a], n[c]);
+        if (d < best) { best = d; med = n[a]; }
+    }
+    vec4 own = flow[pc.inOff + b.y * pc.gw + b.x];
+    vec4 res = own;
+    if (med != own.xy) {
+        float cm = block_cost_bilinear(pc.offA, pc.offB, pc.lw, pc.lh, b.x, b.y, med.x, med.y);
+        if (cm <= own.z + pc.slack) res = vec4(med, cm, 0.0);
+    }
+    res.w = block_cost_int(pc.offA, pc.offB, pc.lw, pc.lh, b.x, b.y, 0, 0);
+    flow[pc.outOff + b.y * pc.gw + b.x] = res;
+    if (pc.accumulate != 0) {
+        float ratio = min(res.z / (res.w + kSceneEps), kSceneRatioMax);
+        atomicAdd(stats[0], uint(res.z * 1e5 + 0.5));
+        atomicAdd(stats[1], uint(ratio * 1e4 + 0.5));
+        atomicAdd(stats[2], 1u);
+    }
+}

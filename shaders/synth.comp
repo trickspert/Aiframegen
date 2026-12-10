@@ -1,0 +1,95 @@
+#version 450
+// Full-resolution synthesis of the frame at phase t between ring[a] and ring[b].
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 4, rgba8) uniform writeonly image2D outImg;
+
+layout(push_constant) uniform PC {
+    int W, H, gw, gh;
+    int flowOff, slotA, slotB;
+    float t;
+    float kappa, occLo, occHi, occMinSep, occMargin;
+    float sceneCut, sceneFloor;
+    int debugTint;  // 1: tint generated pixels (visual debugging on device)
+} pc;
+
+vec3 fetch_rgb(int s, float x, float y) {
+    float fx0 = floor(x), fy0 = floor(y);
+    int x0 = int(fx0), y0 = int(fy0);
+    float fx = x - fx0, fy = y - fy0;
+    int xa = clamp(x0, 0, pc.W - 1), xb = clamp(x0 + 1, 0, pc.W - 1);
+    int ya = clamp(y0, 0, pc.H - 1), yb = clamp(y0 + 1, 0, pc.H - 1);
+    vec3 p00 = floor(texelFetch(ring, ivec3(xa, ya, s), 0).rgb * 255.0 + 0.5);
+    vec3 p10 = floor(texelFetch(ring, ivec3(xb, ya, s), 0).rgb * 255.0 + 0.5);
+    vec3 p01 = floor(texelFetch(ring, ivec3(xa, yb, s), 0).rgb * 255.0 + 0.5);
+    vec3 p11 = floor(texelFetch(ring, ivec3(xb, yb, s), 0).rgb * 255.0 + 0.5);
+    vec3 top = p00 + (p10 - p00) * fx;
+    vec3 bot = p01 + (p11 - p01) * fx;
+    return top + (bot - top) * fy;
+}
+
+float rgb_err(vec3 a, vec3 b) { return (abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b)) * (1.0 / 765.0); }
+
+void store(ivec2 p, vec3 c255) { imageStore(outImg, p, vec4(clamp(floor(c255 + 0.5), 0.0, 255.0) * (1.0 / 255.0), 1.0)); }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.W || p.y >= pc.H) return;
+    float t = pc.t;
+    uint nb = max(stats[2], 1u);
+    float meanCost = float(stats[0]) * 1e-5 / float(nb);
+    float score = float(stats[1]) * 1e-4 / float(nb);
+    if (meanCost > pc.sceneFloor && score > pc.sceneCut) {
+        store(p, fetch_rgb(t < 0.5 ? pc.slotA : pc.slotB, float(p.x), float(p.y)));
+        return;
+    }
+    float x = float(p.x), y = float(p.y);
+    float p0x = (x + 0.5) * 0.5 - 0.5, p0y = (y + 0.5) * 0.5 - 0.5;
+    float gx = (p0x - 3.5) * 0.125, gy = (p0y - 3.5) * 0.125;
+    float fgx = floor(gx), fgy = floor(gy);
+    int ix = int(fgx), iy = int(fgy);
+    float fx = gx - fgx, fy = gy - fgy;
+    vec2 v00 = flow_at(pc.flowOff, pc.gw, pc.gh, ix, iy).xy, v10 = flow_at(pc.flowOff, pc.gw, pc.gh, ix + 1, iy).xy;
+    vec2 v01 = flow_at(pc.flowOff, pc.gw, pc.gh, ix, iy + 1).xy, v11 = flow_at(pc.flowOff, pc.gw, pc.gh, ix + 1, iy + 1).xy;
+    vec2 top = v00 + (v10 - v00) * fx, bot = v01 + (v11 - v01) * fx;
+    vec2 vb = top + (bot - top) * fy;
+    int nx = int(floor(gx + 0.5)), ny = int(floor(gy + 0.5));
+    vec2 cand[10];
+    cand[0] = 4.0 * vb;
+    for (int k = 0; k < 9; ++k) cand[k + 1] = 4.0 * flow_at(pc.flowOff, pc.gw, pc.gh, nx + k % 3 - 1, ny + k / 3 - 1).xy;
+
+    float bestScore = 3.4e38, bestErr = 0.0;
+    vec3 ba = vec3(0), bb = vec3(0);
+    vec2 bestV = cand[0];
+    for (int k = 0; k < 10; ++k) {
+        vec2 V = cand[k];
+        vec3 a = fetch_rgb(pc.slotA, x - t * V.x, y - t * V.y);
+        vec3 b = fetch_rgb(pc.slotB, x + (1.0 - t) * V.x, y + (1.0 - t) * V.y);
+        float err = rgb_err(a, b);
+        float s = err + pc.kappa * l1(V, cand[0]);
+        if (s < bestScore) { bestScore = s; bestErr = err; ba = a; bb = b; bestV = V; }
+    }
+    float w = smoothstep(pc.occLo, pc.occHi, bestErr);
+    vec3 pick = t < 0.5 ? ba : bb;
+    if (w > 0.0) {
+        vec2 O = bestV;
+        float od = 0.0;
+        for (int k = 0; k < 10; ++k) {
+            float d = l1(cand[k], bestV);
+            if (d > od) { od = d; O = cand[k]; }
+        }
+        if (od >= pc.occMinSep) {
+            vec2 pa = vec2(x, y) - t * bestV, pb = vec2(x, y) + (1.0 - t) * bestV;
+            float eA = rgb_err(ba, fetch_rgb(pc.slotB, pa.x + O.x, pa.y + O.y));
+            float eB = rgb_err(bb, fetch_rgb(pc.slotA, pb.x - O.x, pb.y - O.y));
+            if (eA + pc.occMargin < eB) pick = bb;
+            else if (eB + pc.occMargin < eA) pick = ba;
+        }
+    }
+    vec3 blend = ba + (bb - ba) * t;
+    vec3 c = blend + (pick - blend) * w;
+    if (pc.debugTint != 0) c = mix(c, vec3(255.0, 0.0, 255.0), 0.15 + 0.5 * w);
+    store(p, c);
+}

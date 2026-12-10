@@ -1,0 +1,79 @@
+#version 450
+// Bilateral block motion search. mode 0: full search at the coarsest level.
+// mode 1: refine from parent level (5 parent predictors + zero, each +-1).
+// mode 2: half-pixel refinement of an existing field at the same level.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {
+    int mode;
+    int lw, lh;          // level size
+    int gw, gh;          // grid size
+    int offA, offB;      // level offsets in pyr[] for frames A and B
+    int inOff;           // parent field (mode 1) or field to refine (mode 2)
+    int pgw, pgh;        // parent grid size (mode 1)
+    int outOff;
+    int radius;
+    float lambda, mu;
+} pc;
+
+float median5(float v[5]) {
+    float t;
+#define CS(a, b) if (v[a] > v[b]) { t = v[a]; v[a] = v[b]; v[b] = t; }
+    CS(0, 1) CS(3, 4) CS(0, 3) CS(1, 4) CS(1, 2) CS(2, 3) CS(1, 2)
+#undef CS
+    return v[2];
+}
+
+const ivec2 kPred[5] = ivec2[5](ivec2(0, 0), ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+
+void main() {
+    ivec2 b = ivec2(gl_GlobalInvocationID.xy);
+    if (b.x >= pc.gw || b.y >= pc.gh) return;
+    float best = 3.4e38, bestCost = 0.0;
+    vec2 bu = vec2(0.0);
+
+    if (pc.mode == 0) {
+        for (int uy = -pc.radius; uy <= pc.radius; ++uy)
+            for (int ux = -pc.radius; ux <= pc.radius; ++ux) {
+                float c = block_cost_int(pc.offA, pc.offB, pc.lw, pc.lh, b.x, b.y, ux, uy);
+                float s = c + pc.mu * float(abs(ux) + abs(uy));
+                if (s < best) { best = s; bestCost = c; bu = vec2(ux, uy); }
+            }
+    } else if (pc.mode == 1) {
+        int pbx = min(b.x / 2, pc.pgw - 1), pby = min(b.y / 2, pc.pgh - 1);
+        float px5[5], py5[5];
+        for (int k = 0; k < 5; ++k) {
+            vec2 c = flow_at(pc.inOff, pc.pgw, pc.pgh, pbx + kPred[k].x, pby + kPred[k].y).xy;
+            px5[k] = 2.0 * c.x;
+            py5[k] = 2.0 * c.y;
+        }
+        vec2 pred = vec2(median5(px5), median5(py5));
+        for (int k = 0; k < 6; ++k) {
+            ivec2 c = ivec2(0);
+            if (k < 5) c = ivec2(2.0 * flow_at(pc.inOff, pc.pgw, pc.pgh, pbx + kPred[k].x, pby + kPred[k].y).xy);
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    int ux = c.x + dx, uy = c.y + dy;
+                    float cst = block_cost_int(pc.offA, pc.offB, pc.lw, pc.lh, b.x, b.y, ux, uy);
+                    float s = cst + pc.lambda * l1(vec2(ux, uy), pred) + pc.mu * float(abs(ux) + abs(uy));
+                    if (s < best) { best = s; bestCost = cst; bu = vec2(ux, uy); }
+                }
+        }
+    } else {
+        vec4 cur = flow[pc.inOff + b.y * pc.gw + b.x];
+        best = cur.z;
+        bestCost = cur.z;
+        bu = cur.xy;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                vec2 u = cur.xy + 0.5 * vec2(dx, dy);
+                float cst = block_cost_bilinear(pc.offA, pc.offB, pc.lw, pc.lh, b.x, b.y, u.x, u.y);
+                float s = cst + pc.lambda * 0.5 * float(abs(dx) + abs(dy));
+                if (s < best) { best = s; bestCost = cst; bu = u; }
+            }
+    }
+    flow[pc.outOff + b.y * pc.gw + b.x] = vec4(bu, bestCost, 0.0);
+}

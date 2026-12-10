@@ -1,0 +1,37 @@
+#version 450
+// Copies a captured frame into a ring slot and builds pyramid level 0 (half-res
+// luma, 2x2 box) in the same pass. One invocation per 2x2 full-res quad.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 5, rgba8) uniform writeonly image2DArray ringStore;
+layout(set = 1, binding = 0) uniform sampler2D src;
+
+layout(push_constant) uniform PC {
+    int W, H;      // full resolution
+    int l0w, l0h;  // level 0 size
+    int l0off;     // level 0 offset in pyr[]
+    int slot;      // destination ring slot
+} pc;
+
+vec3 fetch255(int x, int y) {
+    x = clamp(x, 0, pc.W - 1);
+    y = clamp(y, 0, pc.H - 1);
+    // Round-trip through 8-bit exactly like the CPU, which works on uint8 data.
+    return floor(texelFetch(src, ivec2(x, y), 0).rgb * 255.0 + 0.5);
+}
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (2 * q.x >= pc.W + 1 || 2 * q.y >= pc.H + 1) return;
+    float lum = 0.0;
+    for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+            int x = 2 * q.x + i, y = 2 * q.y + j;
+            vec3 c = fetch255(x, y);
+            if (x < pc.W && y < pc.H) imageStore(ringStore, ivec3(x, y, pc.slot), vec4(c * (1.0 / 255.0), 1.0));
+            lum += luma8(c);
+        }
+    if (q.x < pc.l0w && q.y < pc.l0h) pyr[pc.l0off + q.y * pc.l0w + q.x] = lum * 0.25;
+}

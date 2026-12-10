@@ -1,0 +1,8 @@
+build/
+android/.gradle/
+android/**/build/
+android/local.properties
+android/app/.cxx/
+*.ppm
+.idea/
+*.iml
