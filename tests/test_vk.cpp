@@ -5,6 +5,7 @@
 #include <string>
 
 #include "afg/framegen.hpp"
+#include "afg/pacer.hpp"
 #include "afg_vk/context.hpp"
 #include "afg_vk/engine.hpp"
 #include "check.hpp"
@@ -55,6 +56,62 @@ TEST(gpu_matches_cpu_odd_size_multi_phase) {
     s.bg_vx = -20;
     s.bg_vy = 9;
     parity(s, 0.25f, 45.0);
+}
+
+TEST(gpu_pairs_and_stats_readback) {
+    Scene s;
+    const auto A = render(s, 0.f), B = render(s, 1.f);
+    vkx::FrameGenEngine eng;
+    std::string err;
+    CHECK(eng.init(*g_ctx, s.w, s.h, Params{}, &err));
+    CHECK(eng.upload(*g_ctx, 0, A));
+    CHECK(eng.upload(*g_ctx, 1, B));
+    CHECK(eng.upload(*g_ctx, 2, B));  // duplicate capture
+    VkCommandBuffer cb = g_ctx->begin_once();
+    eng.cmd_estimate(cb, 0, 1, 0);
+    eng.cmd_readback_stats(cb, 0);
+    eng.cmd_estimate(cb, 1, 2, 1);
+    eng.cmd_readback_stats(cb, 1);
+    CHECK(g_ctx->submit_once(cb));
+    const auto real = eng.read_stats(0), dup = eng.read_stats(1);
+    CpuFrameGen cpu;
+    cpu.estimate(A, B);
+    std::printf("  real pair: cost %.4f zcost %.4f max %.4f score %.3f (cpu cost %.4f) | dup pair: max zcost %.5f\n",
+                real.mean_cost, real.mean_zcost, real.max_zcost, real.scene_score, cpu.mean_cost(), dup.max_zcost);
+    CHECK(std::fabs(real.mean_cost - cpu.mean_cost()) < 1e-3f);
+    CHECK(!is_duplicate(real.max_zcost));
+    CHECK(is_duplicate(dup.max_zcost));
+    // Pair 1 must not have clobbered pair 0: synth from pair 0 still matches CPU.
+    cb = g_ctx->begin_once();
+    eng.cmd_synth(cb, 0, 1, 0.5f, false, 0);
+    CHECK(g_ctx->submit_once(cb));
+    ImageRGBA8 o;
+    CHECK(eng.download_output(*g_ctx, o));
+    CHECK_MSG(psnr(o, cpu.generate(0.5f)) > 60.0, "psnr %.2f", psnr(o, cpu.generate(0.5f)));
+    eng.destroy(*g_ctx);
+}
+
+TEST(gpu_small_change_is_not_a_duplicate) {
+    // Static scene where only a 6x6 px "cursor" changes: must count as a new frame.
+    Scene s;
+    s.fg = false;
+    s.bg_vx = s.bg_vy = 0;
+    auto A = render(s, 0.f), B = A;
+    for (int y = 100; y < 106; ++y)
+        for (int x = 150; x < 156; ++x) B.at(x, y)[0] = B.at(x, y)[1] = B.at(x, y)[2] = 255;
+    vkx::FrameGenEngine eng;
+    std::string err;
+    CHECK(eng.init(*g_ctx, s.w, s.h, Params{}, &err));
+    CHECK(eng.upload(*g_ctx, 0, A));
+    CHECK(eng.upload(*g_ctx, 1, B));
+    VkCommandBuffer cb = g_ctx->begin_once();
+    eng.cmd_estimate(cb, 0, 1, 0);
+    eng.cmd_readback_stats(cb, 0);
+    CHECK(g_ctx->submit_once(cb));
+    const auto st = eng.read_stats(0);
+    std::printf("  cursor-only change: mean zcost %.6f max zcost %.5f\n", st.mean_zcost, st.max_zcost);
+    CHECK(!is_duplicate(st.max_zcost));
+    eng.destroy(*g_ctx);
 }
 
 TEST(gpu_scene_cut) {

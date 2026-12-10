@@ -7,7 +7,7 @@
 layout(set = 0, binding = 0) uniform sampler2DArray ring;              // captured frames, one layer per slot
 layout(std430, set = 0, binding = 1) buffer Pyr { float pyr[]; };     // luma pyramids of all ring slots
 layout(std430, set = 0, binding = 2) buffer Flow { vec4 flow[]; };    // (ux, uy, cost, zcost) per block
-layout(std430, set = 0, binding = 3) buffer Stats { uint stats[]; };  // [0]=sum cost*1e5 [1]=sum ratio*1e4 [2]=blocks
+layout(std430, set = 0, binding = 3) buffer Stats { uint stats[]; };  // per pair: [0]=sum cost*1e5 [1]=sum ratio*1e4 [2]=blocks [3]=sum zcost*1e5 [4]=max zcost*1e5
 
 float plane_at(int off, int w, int h, int x, int y) {
     x = clamp(x, 0, w - 1);

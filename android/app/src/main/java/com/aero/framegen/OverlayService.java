@@ -1,0 +1,158 @@
+package com.aero.framegen;
+
+import android.accessibilityservice.AccessibilityService;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
+/**
+ * Hosts the full-screen output window. An accessibility overlay is used
+ * because Android treats it as a trusted window: with FLAG_NOT_TOUCHABLE,
+ * touches pass straight through to the game underneath (plain app overlays
+ * are blocked from doing that since Android 12 unless nearly transparent).
+ * It also tells us which app is in front, so the overlay only appears over games.
+ */
+public class OverlayService extends AccessibilityService implements Engine.Listener {
+    private static final String TAG = "AeroFG";
+    static volatile String lastForegroundPkg;
+    static volatile boolean connected;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private WindowManager wm;
+    private FrameLayout root;
+    private TextView statsView;
+    private boolean shown;
+
+    private final Runnable statsTick = new Runnable() {
+        @Override
+        public void run() {
+            if (statsView != null && shown) {
+                statsView.setText(Engine.stats());
+                main.postDelayed(this, 500);
+            }
+        }
+    };
+
+    @Override
+    protected void onServiceConnected() {
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        connected = true;
+        Engine.addListener(this);
+        update();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent e) {
+        if (e.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || e.getPackageName() == null) return;
+        String pkg = e.getPackageName().toString();
+        // Shade, IME and our own windows do not change which game is in front.
+        if (pkg.equals("com.android.systemui") || pkg.equals(getPackageName()) || pkg.contains("inputmethod")
+                || pkg.contains(".keyboard")) return;
+        if (!pkg.equals(lastForegroundPkg)) {
+            lastForegroundPkg = pkg;
+            update();
+        }
+    }
+
+    @Override
+    public void onEngineStateChanged() {
+        main.post(this::update);
+    }
+
+    private void update() {
+        boolean want = Engine.running() && GameProfiles.isTarget(this, lastForegroundPkg);
+        if (want && !shown) show();
+        else if (!want && shown) hide();
+    }
+
+    private void show() {
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        if (Build.VERSION.SDK_INT >= 30)
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        else
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        if (Prefs.touchSafe(this)) lp.alpha = 0.8f;  // fallback if a ROM still blocks touches
+        lp.preferredRefreshRate = Prefs.refresh(this);
+
+        root = new FrameLayout(this);
+        SurfaceView sv = new SurfaceView(this);
+        sv.setZOrderOnTop(true);
+        sv.getHolder().setFormat(PixelFormat.TRANSLUCENT);
+        sv.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder h) {
+                if (!Engine.attachOutput(h.getSurface())) Log.e(TAG, "attach failed: " + Engine.lastError());
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder h, int format, int w, int hh) {}
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder h) {
+                Engine.detachOutput();
+            }
+        });
+        root.addView(sv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        if (Prefs.stats(this)) {
+            statsView = new TextView(this);
+            statsView.setTextColor(Color.WHITE);
+            statsView.setTextSize(11);
+            statsView.setBackgroundColor(0x88000000);
+            statsView.setPadding(12, 6, 12, 6);
+            FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            root.addView(statsView, slp);
+        }
+        try {
+            wm.addView(root, lp);
+            shown = true;
+            main.post(statsTick);
+            Log.i(TAG, "overlay shown over " + lastForegroundPkg);
+        } catch (RuntimeException ex) {
+            Log.e(TAG, "addView failed", ex);
+            root = null;
+        }
+    }
+
+    private void hide() {
+        Engine.detachOutput();
+        if (root != null) {
+            try {
+                wm.removeView(root);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        root = null;
+        statsView = null;
+        shown = false;
+        main.removeCallbacks(statsTick);
+    }
+
+    @Override
+    public void onInterrupt() {}
+
+    @Override
+    public void onDestroy() {
+        connected = false;
+        Engine.removeListener(this);
+        hide();
+        super.onDestroy();
+    }
+}

@@ -1,0 +1,98 @@
+# Aero FrameGen — design and roadmap
+
+Frame generation in the spirit of DLSS 3 / FSR 3 / Lossless Scaling, built to run on a
+phone first (Samsung Galaxy S25 Ultra, Snapdragon 8 Elite / Adreno 830, Android 17)
+and on Windows later. Targets: Minecraft (PojavLauncher and Bedrock), Roblox, Brawl Stars and
+any other game.
+
+## 1. Research summary (December 2026)
+
+| Project | What it is | License | What we took |
+|---|---|---|---|
+| Lossless Scaling (LSFG) | Paid, closed Windows app: captures any window, interpolates, presents in an overlay | proprietary | The universal "capture + overlay" architecture |
+| lsfg-vk / LSFG-Android | Vulkan layer / Android port of LSFG; needs the paid `Lossless.dll` | mixed, needs proprietary DLL | Confirms MediaProjection + overlay works on Android 12+ (~50–80 ms extra latency reported) |
+| AMD FidelityFX FSR 3 frame interpolation | Optical flow + interpolation, game-integrated | MIT | Phase warp, disocclusion handling, UI kept out of interpolation |
+| OptiScaler | Injects FSR3 FG into DLSS/FSR games on PC | GPL-3.0 | Not for anti-cheat games (Roblox), PC only |
+| Magpie | Open-source window scaler with Windows Graphics Capture | GPL-3.0 | WGC capture approach for the future Windows build |
+| Practical-RIFE | Neural frame interpolation | MIT | Candidate for the optional AI "quality" refiner |
+| GFFE (TOG 2024) | G-buffer-free neural frame *extrapolation* (no added latency) | paper | Future low-latency mode |
+| GGTU 5.2.4 (user-provided jar) | Fabric mod for MC 1.20.1: temporal upscaler + in-game FG x2–x36 from depth + camera reprojection, UI/hand masks, disagreement rejection | GPL-3.0 | Ideas only for our own Minecraft mod (written from scratch, no GGTU code) |
+
+## 2. Why "capture + overlay" first
+
+* **Works for every game** with no per-game code. Roblox (Hyperion anti-tamper),
+  Brawl Stars and similar games can't be modified, and Android 12+ blocks injecting
+  into other apps anyway. Capturing the screen and drawing over it never touches the
+  game process.
+* **Cost:** no depth or motion vectors, so motion is estimated from pixels. Quality
+  is below DLSS 3 at object edges, but the approach is fully universal.
+* An in-game Minecraft mod (Phase 4) adds real depth/camera motion for top quality there.
+
+## 3. Pipeline (implemented)
+
+```
+Game ──(Android composes)──▶ MediaProjection VirtualDisplay (single-app, Android 14+)
+     ──▶ AImageReader (RGBA8 AHardwareBuffer, GPU-sampled)
+     ──▶ Vulkan import (cached per buffer)
+     ──▶ ingest.comp   copy to ring slot + half-res luma
+     ──▶ down.comp     luma pyramid (L0..L4)
+     ──▶ search.comp   bilateral block motion search, coarse-to-fine, half-pel refine
+     ──▶ median.comp   cost-verified vector median + scene/duplicate stats
+render thread @120 Hz (FIFO swapchain on accessibility overlay, touches pass through):
+     ──▶ pacer         which pair, which phase t (phase-locked x2/x3/x4)
+     ──▶ synth.comp    per-pixel candidate selection, occlusion side test, blend
+     ──▶ blit to screen
+```
+
+Key algorithm choices and the measured reason:
+
+* **Bilateral (symmetric) motion on the in-between frame.** Vectors live where the
+  output pixel is, so warping is a gather with no holes and no forward splatting.
+* **Cost-verified median after every level** removes wrong coarse vectors without
+  erasing small real objects (HUD, thin geometry). Plain median dropped HUD PSNR from 99 to 21 dB.
+* **Zero-motion candidate at every level and per pixel:** static HUD/touch controls stay pixel-exact.
+* **Per-pixel candidates from the 3x3 block neighbourhood:** fixes mixed blocks at
+  object borders (cut the error under the HUD strip several-fold).
+* **Occlusion side test:** where neither frame matches, show the side that is
+  not covered by the other layer.
+* **Scene cut = cost / zero-motion-cost ratio** (contrast independent): duplicate the
+  nearest real frame instead of morphing between unrelated images.
+* **Duplicate captures** (game slower than the capture) are detected exactly
+  (max block difference ≈ 0) so the cadence estimate stays correct, while a single
+  changed cursor still counts as a new frame.
+* **Phase lock:** at display ≈ k × game fps, real frames are shown untouched and
+  generated frames sit exactly at 1/k steps.
+
+## 4. Verified so far (this repository, Linux container)
+
+* CPU reference: 11 tests pass (motion recovery, quality vs blend, large motion,
+  multi-phase, HUD, scene cut, pacer incl. a 60→120 Hz real-time simulation).
+* Vulkan engine on lavapipe: 5 tests pass. GPU output is **bit-identical** to the CPU
+  reference (100% vector agreement), including odd frame sizes.
+* Quality on synthetic scenes (PSNR vs true middle frame): 640×360 demo 36.8 dB vs
+  22.6 dB for naive blending; large 48 px motion 99 dB (exact).
+* APK builds (AGP 8.13, NDK r28c, arm64-v8a), signed, 16 KB page aligned.
+
+**Not verified yet (needs the phone):** touch pass-through of the accessibility
+overlay on One UI, AHB import layout on Adreno 830, real GPU timings, latency.
+
+## 5. Roadmap
+
+| Phase | Deliverable | Status |
+|---|---|---|
+| 1 | Core algorithm + tests, Vulkan engine, Android APK (overlay) | **done, needs on-device check** |
+| 2 | On-device tuning: timings on Adreno 830, shared-memory search, half-res synthesis option, x3/x4 | next |
+| 3 | Windows `.exe`: Windows Graphics Capture → same Vulkan engine (D3D11 interop) → borderless overlay window, hotkey | planned |
+| 4 | Minecraft (Fabric 1.20.1+, works in PojavLauncher): in-game FG from depth + camera reprojection, HUD/hand masks; our own code | planned |
+| 5 | AI quality mode: small refinement CNN (fixes occlusion edges) trained on 120 fps game captures; Vulkan compute inference | planned |
+| 6 | Low-latency extrapolation mode (GFFE-style) | research |
+
+## 6. Risks and how we check them
+
+| Risk | Check | Fallback |
+|---|---|---|
+| One UI blocks touches through the overlay | Start FG, tap in game; `adb logcat | grep "Untrusted touch"` | Touch-safe mode (overlay alpha 0.8) |
+| AHB import fails / wrong colours | `adb logcat -s AeroFG` shows "imported capture buffer … format 37" | Report log line |
+| Entire-screen capture picks up our own overlay | Always choose "A single app" in the share dialog | — |
+| Game fps not ~half the display rate | Stats line shows src/out fps | Cap game fps (Roblox/Brawl Stars settings) |
+| Added latency (~1 source frame + capture) | Feel/test | Lower capture scale; future extrapolation mode |

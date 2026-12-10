@@ -1,5 +1,8 @@
 #include "afg/pacer.hpp"
 
+#include <cmath>
+#include <cstdlib>
+
 namespace afg {
 
 bool Pacer::on_source_frame(uint64_t id, int64_t t_ns) {
@@ -12,6 +15,14 @@ bool Pacer::on_source_frame(uint64_t id, int64_t t_ns) {
     hist_.push_back({id, t_ns});
     while (hist_.size() > c_.history) hist_.pop_front();
     return true;
+}
+
+int Pacer::lock_factor() const {
+    if (!c_.phase_lock || display_period_ <= 0) return 0;
+    const double ratio = interval_ / double(display_period_);
+    const int k = int(ratio + 0.5);
+    if (k < 2 || k > 8) return 0;
+    return std::abs(ratio - k) <= c_.lock_tolerance * k ? k : 0;
 }
 
 FramePlan Pacer::plan(int64_t display_ns) const {
@@ -33,7 +44,10 @@ FramePlan Pacer::plan(int64_t display_ns) const {
         const Entry& a = hist_[i];
         const Entry& b = hist_[i + 1];
         if (r >= a.t && r < b.t) {
-            const float t = float(double(r - a.t) / double(b.t - a.t));
+            float t = float(double(r - a.t) / double(b.t - a.t));
+            // Phase lock (like fixed 2x/3x frame generation): real frames are shown
+            // untouched and generated ones sit exactly at 1/k, 2/k, ... in between.
+            if (const int k = lock_factor()) t = std::round(t * float(k)) / float(k);
             if (t <= c_.snap) {
                 p.kind = FramePlan::Real;
                 p.a_id = p.b_id = a.id;

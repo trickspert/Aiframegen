@@ -1,0 +1,23 @@
+package com.aero.framegen;
+
+import android.view.Surface;
+
+/** JNI entry points, implemented in app/src/main/cpp/jni_bridge.cpp. */
+final class NativeBridge {
+    static {
+        System.loadLibrary("aerofg");
+    }
+
+    private NativeBridge() {}
+
+    /** Creates the Vulkan engine for a capture of width x height. Returns 0 on failure. */
+    static native long nativeCreate(int width, int height);
+    /** Surface to hand to MediaProjection.createVirtualDisplay. */
+    static native Surface nativeInputSurface(long handle);
+    /** Attach the overlay surface (null detaches). */
+    static native boolean nativeSetOutput(long handle, Surface surface);
+    static native void nativeSetOptions(long handle, boolean enabled, boolean debugTint, float refreshHz);
+    static native String nativeStats(long handle);
+    static native void nativeDestroy(long handle);
+    static native String nativeLastError();
+}

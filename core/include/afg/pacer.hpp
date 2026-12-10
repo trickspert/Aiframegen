@@ -18,6 +18,8 @@ struct PacerConfig {
     float snap = 0.03f;                 // t within snap of 0/1 shows the real frame
     int64_t default_interval_ns = 16'666'667;
     size_t history = 4;
+    bool phase_lock = true;             // snap t to a 1/k grid when display ~= k x source rate
+    double lock_tolerance = 0.12;       // max relative deviation of interval/period from integer k
 };
 
 struct FramePlan {
@@ -41,6 +43,12 @@ public:
     int64_t delay_ns() const { return int64_t(interval_) + c_.margin_ns; }
     size_t size() const { return hist_.size(); }
     void reset() { hist_.clear(); interval_ = double(c_.default_interval_ns); }
+    // Capture-to-ready latency changes at runtime; the render point must lag it.
+    void set_margin(int64_t ns) { c_.margin_ns = ns; }
+    // Display refresh period, enables phase locking (0 disables).
+    void set_display_period(int64_t ns) { display_period_ = ns; }
+    // k if the output is currently locked to k generated phases per source frame, else 0.
+    int lock_factor() const;
 
 private:
     struct Entry {
@@ -50,11 +58,14 @@ private:
     PacerConfig c_;
     std::deque<Entry> hist_;
     double interval_;
+    int64_t display_period_ = 0;
 };
 
-// Cheap duplicate detector input: mean absolute luma difference of the coarsest
-// pyramid levels of two consecutive captures. Captured content can repeat when
-// the game renders below the virtual display refresh.
-inline bool is_duplicate(float mean_abs_diff, float threshold = 0.0015f) { return mean_abs_diff < threshold; }
+// Duplicate capture detector. Input: the LARGEST per-block mean abs luma
+// difference between two consecutive captures. Captures repeat when the game
+// renders below the virtual display refresh; a repeat is (near) bit-identical,
+// so only ~0 counts. Using a mean instead would drop real frames in which only
+// a small element (cursor, HUD counter) changed.
+inline bool is_duplicate(float max_block_diff, float threshold = 3e-5f) { return max_block_diff < threshold; }
 
 }  // namespace afg

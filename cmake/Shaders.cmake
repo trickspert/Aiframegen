@@ -2,7 +2,9 @@
 # uint32 words) that C++ includes into a static array. Works with either
 # glslangValidator (desktop) or glslc (Android NDK shader-tools).
 function(afg_compile_shaders target src_dir out_dir)
-  find_program(AFG_GLSLC glslc HINTS ${ANDROID_NDK}/shader-tools/${ANDROID_NDK_HOST_SYSTEM_NAME} ${CMAKE_ANDROID_NDK}/shader-tools/linux-x86_64)
+  find_program(AFG_GLSLC glslc HINTS
+    ${ANDROID_NDK}/shader-tools/linux-x86_64 ${ANDROID_NDK}/shader-tools/darwin-x86_64
+    ${ANDROID_NDK}/shader-tools/windows-x86_64 ${CMAKE_ANDROID_NDK}/shader-tools/linux-x86_64)
   find_program(AFG_GLSLANG glslangValidator)
   file(GLOB shaders ${src_dir}/*.comp)
   file(GLOB includes ${src_dir}/*.glsl)

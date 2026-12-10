@@ -13,6 +13,7 @@ layout(push_constant) uniform PC {
     float kappa, occLo, occHi, occMinSep, occMargin;
     float sceneCut, sceneFloor;
     int debugTint;  // 1: tint generated pixels (visual debugging on device)
+    int statsBase;
 } pc;
 
 vec3 fetch_rgb(int s, float x, float y) {
@@ -38,9 +39,9 @@ void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (p.x >= pc.W || p.y >= pc.H) return;
     float t = pc.t;
-    uint nb = max(stats[2], 1u);
-    float meanCost = float(stats[0]) * 1e-5 / float(nb);
-    float score = float(stats[1]) * 1e-4 / float(nb);
+    uint nb = max(stats[pc.statsBase + 2], 1u);
+    float meanCost = float(stats[pc.statsBase + 0]) * 1e-5 / float(nb);
+    float score = float(stats[pc.statsBase + 1]) * 1e-4 / float(nb);
     if (meanCost > pc.sceneFloor && score > pc.sceneCut) {
         store(p, fetch_rgb(t < 0.5 ? pc.slotA : pc.slotB, float(p.x), float(p.y)));
         return;

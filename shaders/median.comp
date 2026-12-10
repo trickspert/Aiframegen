@@ -11,6 +11,7 @@ layout(push_constant) uniform PC {
     int inOff, outOff;
     float slack;
     int accumulate;
+    int statsBase;
 } pc;
 
 const float kSceneEps = 0.002;
@@ -40,8 +41,10 @@ void main() {
     flow[pc.outOff + b.y * pc.gw + b.x] = res;
     if (pc.accumulate != 0) {
         float ratio = min(res.z / (res.w + kSceneEps), kSceneRatioMax);
-        atomicAdd(stats[0], uint(res.z * 1e5 + 0.5));
-        atomicAdd(stats[1], uint(ratio * 1e4 + 0.5));
-        atomicAdd(stats[2], 1u);
+        atomicAdd(stats[pc.statsBase + 0], uint(res.z * 1e5 + 0.5));
+        atomicAdd(stats[pc.statsBase + 1], uint(ratio * 1e4 + 0.5));
+        atomicAdd(stats[pc.statsBase + 2], 1u);
+        atomicAdd(stats[pc.statsBase + 3], uint(res.w * 1e5 + 0.5));
+        atomicMax(stats[pc.statsBase + 4], uint(res.w * 1e5 + 0.5));
     }
 }

@@ -37,11 +37,13 @@ struct PcMedian {
     int lw, lh, gw, gh, offA, offB, inOff, outOff;
     float slack;
     int accumulate;
+    int statsBase;
 };
 struct PcSynth {
     int W, H, gw, gh, flowOff, slotA, slotB;
     float t, kappa, occLo, occHi, occMinSep, occMargin, sceneCut, sceneFloor;
     int debugTint;
+    int statsBase;
 };
 static_assert(sizeof(PcSynth) <= 128 && sizeof(PcSearch) <= 128, "push constants exceed guaranteed 128 bytes");
 
@@ -102,6 +104,7 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
         flowOff_.push_back(flowTotal);
         flowTotal += gdims_[0].w * gdims_[0].h;
     }
+    flowTotal_ = flowTotal;
 
     const VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
     if (!ctx.create_image(W_, H_, kRing, fmt,
@@ -113,12 +116,15 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     const VkMemoryPropertyFlags dl = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     if (!ctx.create_buffer(VkDeviceSize(pyrSlot_) * kRing * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, dl, pyr_))
         return fail("pyramid buffer");
-    if (!ctx.create_buffer(VkDeviceSize(flowTotal) * 16,
+    if (!ctx.create_buffer(VkDeviceSize(flowTotal) * 16 * kPairs,
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, dl, flow_))
         return fail("flow buffer");
-    if (!ctx.create_buffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+    if (!ctx.create_buffer(VkDeviceSize(kStatsWords) * 4 * kPairs, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, dl, stats_))
         return fail("stats buffer");
+    if (!ctx.create_buffer(VkDeviceSize(kStatsWords) * 4 * kPairs, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, statsHost_))
+        return fail("stats readback buffer");
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
@@ -227,6 +233,7 @@ void FrameGenEngine::destroy(Context& ctx) {
     ctx.destroy_buffer(pyr_);
     ctx.destroy_buffer(flow_);
     ctx.destroy_buffer(stats_);
+    ctx.destroy_buffer(statsHost_);
     ctx.destroy_buffer(staging_);
     uploadReady_ = false;
 }
@@ -274,14 +281,18 @@ void FrameGenEngine::cmd_ingest(VkCommandBuffer cb, VkDescriptorSet src_set, int
     cs_barrier(cb);
 }
 
-void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b) {
-    vkCmdFillBuffer(cb, stats_.buf, 0, VK_WHOLE_SIZE, 0);
+void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b, int pair) {
+    // Earlier submissions may still read this pair's field/stats (synth): WAR.
+    barrier(cb, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+            kCS | VK_PIPELINE_STAGE_TRANSFER_BIT, kRW | VK_ACCESS_TRANSFER_WRITE_BIT);
+    const int sb = pair * kStatsWords;
+    vkCmdFillBuffer(cb, stats_.buf, VkDeviceSize(sb) * 4, VkDeviceSize(kStatsWords) * 4, 0);
     barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, kCS, kRW);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set0_, 0, nullptr);
     const int n = levels_, c = n - 1;
 
     auto median = [&](int l, int in, int out, int acc) {
-        PcMedian pm{ldims_[l].w, ldims_[l].h, gdims_[l].w, gdims_[l].h, pyr(a, l), pyr(b, l), in, out, p_.median_slack, acc};
+        PcMedian pm{ldims_[l].w, ldims_[l].h, gdims_[l].w, gdims_[l].h, pyr(a, l), pyr(b, l), in, out, p_.median_slack, acc, sb};
         dispatch(cb, median_, &pm, sizeof(pm), gdims_[l].w, gdims_[l].h);
         cs_barrier(cb);
     };
@@ -292,36 +303,62 @@ void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b) {
 
     s.mode = 0;
     s.lw = ldims_[c].w, s.lh = ldims_[c].h, s.gw = gdims_[c].w, s.gh = gdims_[c].h;
-    s.offA = pyr(a, c), s.offB = pyr(b, c), s.outOff = flowOff_[2 * c];
+    s.offA = pyr(a, c), s.offB = pyr(b, c), s.outOff = fl(pair, 2 * c);
     dispatch(cb, search_, &s, sizeof(s), s.gw, s.gh);
     cs_barrier(cb);
-    median(c, flowOff_[2 * c], flowOff_[2 * c + 1], 0);
+    median(c, fl(pair, 2 * c), fl(pair, 2 * c + 1), 0);
 
     for (int l = c - 1; l >= 0; --l) {
         s.mode = 1;
         s.lw = ldims_[l].w, s.lh = ldims_[l].h, s.gw = gdims_[l].w, s.gh = gdims_[l].h;
         s.offA = pyr(a, l), s.offB = pyr(b, l);
-        s.inOff = flowOff_[2 * (l + 1) + 1], s.pgw = gdims_[l + 1].w, s.pgh = gdims_[l + 1].h;
-        s.outOff = flowOff_[2 * l];
+        s.inOff = fl(pair, 2 * (l + 1) + 1), s.pgw = gdims_[l + 1].w, s.pgh = gdims_[l + 1].h;
+        s.outOff = fl(pair, 2 * l);
         dispatch(cb, search_, &s, sizeof(s), s.gw, s.gh);
         cs_barrier(cb);
-        median(l, flowOff_[2 * l], flowOff_[2 * l + 1], 0);
+        median(l, fl(pair, 2 * l), fl(pair, 2 * l + 1), 0);
     }
     s.mode = 2;
     s.lw = ldims_[0].w, s.lh = ldims_[0].h, s.gw = gdims_[0].w, s.gh = gdims_[0].h;
-    s.offA = pyr(a, 0), s.offB = pyr(b, 0), s.inOff = flowOff_[1], s.outOff = flowOff_[2 * n];
+    s.offA = pyr(a, 0), s.offB = pyr(b, 0), s.inOff = fl(pair, 1), s.outOff = fl(pair, 2 * n);
     dispatch(cb, search_, &s, sizeof(s), s.gw, s.gh);
     cs_barrier(cb);
-    median(0, flowOff_[2 * n], flowOff_[2 * n + 1], 1);
+    median(0, fl(pair, 2 * n), fl(pair, 2 * n + 1), 1);
 }
 
-void FrameGenEngine::cmd_synth(VkCommandBuffer cb, int a, int b, float t, bool tint) {
+void FrameGenEngine::cmd_synth(VkCommandBuffer cb, int a, int b, float t, bool tint, int pair) {
+    // The previous consumer of `out` (blit/copy) must finish before we overwrite it.
+    barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | kCS, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, kCS,
+            VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set0_, 0, nullptr);
-    PcSynth ps{W_, H_, gdims_[0].w, gdims_[0].h, flowOff_[2 * levels_ + 1], a, b, t,
-               p_.kappa, p_.occ_lo, p_.occ_hi, p_.occ_min_sep, p_.occ_margin, p_.scene_cut, p_.scene_floor, tint ? 1 : 0};
+    PcSynth ps{W_, H_, gdims_[0].w, gdims_[0].h, fl(pair, 2 * levels_ + 1), a, b, t,
+               p_.kappa, p_.occ_lo, p_.occ_hi, p_.occ_min_sep, p_.occ_margin, p_.scene_cut, p_.scene_floor, tint ? 1 : 0,
+               pair * kStatsWords};
     dispatch(cb, synth_, &ps, sizeof(ps), W_, H_);
     barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+}
+
+void FrameGenEngine::cmd_readback_stats(VkCommandBuffer cb, int pair) {
+    barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    const VkDeviceSize off = VkDeviceSize(pair) * kStatsWords * 4;
+    VkBufferCopy bc{off, off, VkDeviceSize(kStatsWords) * 4};
+    vkCmdCopyBuffer(cb, stats_.buf, statsHost_.buf, 1, &bc);
+    barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+            VK_ACCESS_HOST_READ_BIT);
+}
+
+FrameGenEngine::EstimateStats FrameGenEngine::read_stats(int pair) const {
+    EstimateStats s;
+    if (!statsHost_.mapped) return s;
+    const uint32_t* w = static_cast<const uint32_t*>(statsHost_.mapped) + pair * kStatsWords;
+    s.blocks = w[2];
+    const float nb = float(w[2] ? w[2] : 1);
+    s.mean_cost = float(w[0]) * 1e-5f / nb;
+    s.scene_score = float(w[1]) * 1e-4f / nb;
+    s.mean_zcost = float(w[3]) * 1e-5f / nb;
+    s.max_zcost = float(w[4]) * 1e-5f;
+    return s;
 }
 
 // ----------------------------------------------------------- sync helpers ---
@@ -378,6 +415,25 @@ bool FrameGenEngine::run(Context& ctx, int a, int b, float t, afg::ImageRGBA8& o
     return true;
 }
 
+bool FrameGenEngine::download_output(Context& ctx, afg::ImageRGBA8& out) {
+    Buffer tmp;
+    if (!ctx.create_buffer(VkDeviceSize(W_) * H_ * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, tmp))
+        return false;
+    VkCommandBuffer cb = ctx.begin_once();
+    VkBufferImageCopy reg{};
+    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    reg.imageExtent = {uint32_t(W_), uint32_t(H_), 1};
+    vkCmdCopyImageToBuffer(cb, out_.img, VK_IMAGE_LAYOUT_GENERAL, tmp.buf, 1, &reg);
+    const bool ok = ctx.submit_once(cb);
+    if (ok) {
+        out = afg::ImageRGBA8(W_, H_);
+        std::memcpy(out.px.data(), tmp.mapped, out.px.size());
+    }
+    ctx.destroy_buffer(tmp);
+    return ok;
+}
+
 bool FrameGenEngine::download_flow(Context& ctx, afg::FlowField& f) {
     const int gw = gdims_[0].w, gh = gdims_[0].h;
     Buffer tmp;
@@ -385,7 +441,7 @@ bool FrameGenEngine::download_flow(Context& ctx, afg::FlowField& f) {
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, tmp))
         return false;
     VkCommandBuffer cb = ctx.begin_once();
-    VkBufferCopy bc{VkDeviceSize(flowOff_[2 * levels_ + 1]) * 16, 0, VkDeviceSize(gw) * gh * 16};
+    VkBufferCopy bc{VkDeviceSize(fl(0, 2 * levels_ + 1)) * 16, 0, VkDeviceSize(gw) * gh * 16};
     vkCmdCopyBuffer(cb, flow_.buf, tmp.buf, 1, &bc);
     const bool ok = ctx.submit_once(cb);
     if (ok) {

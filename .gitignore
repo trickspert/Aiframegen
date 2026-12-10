@@ -6,3 +6,5 @@ android/app/.cxx/
 *.ppm
 .idea/
 *.iml
+!dist/*.apk
+android/app/.cxx/

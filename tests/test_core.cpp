@@ -2,6 +2,7 @@
 // HUD preservation, scene-cut fallback and frame pacing.
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 #include "afg/framegen.hpp"
 #include "afg/pacer.hpp"
@@ -163,6 +164,55 @@ TEST(pacer_ignores_stalls_in_cadence) {
     for (int i = 0; i < 40; ++i) p.on_source_frame(id++, t += I);
     p.on_source_frame(id++, t += 900'000'000);  // loading hitch
     CHECK_MSG(std::llabs(p.interval_ns() - I) < I / 10, "interval %lld", (long long)p.interval_ns());
+}
+
+TEST(pacer_realtime_simulation_60_to_120) {
+    // Game at 60 fps with jitter, frames usable 8 ms after their capture
+    // timestamp, display at 120 Hz. Mirrors the Android render loop: plan(now)
+    // with margin = measured latency + 2 ms.
+    Pacer p;
+    const int64_t I = 16'666'667, P = 8'333'333, L = 8'000'000;
+    p.set_margin(L + 2'000'000);
+    p.set_display_period(P);
+    int64_t nextCapture = 0;
+    uint64_t id = 0;
+    int gen = 0, real = 0, none = 0;
+    float lastT = -1;
+    int evenPhase = 0;
+    std::vector<std::pair<int64_t, int64_t>> pending;  // (ready time, capture ts)
+    for (int64_t now = 0; now < 2'000'000'000; now += P) {
+        // Deliver frames whose processing finished before `now`.
+        while (nextCapture <= now) {
+            const int64_t jitter = (int64_t(id * 7919) % 2'000'001) - 1'000'000;  // +-1 ms
+            pending.push_back({nextCapture + L, nextCapture + jitter});
+            nextCapture += I;
+            ++id;
+        }
+        static uint64_t fid = 0;
+        for (auto it = pending.begin(); it != pending.end();)
+            if (it->first <= now) {
+                p.on_source_frame(fid++, it->second);
+                it = pending.erase(it);
+            } else
+                ++it;
+        if (now < 200'000'000) continue;  // warm-up
+        const FramePlan fp = p.plan(now);
+        if (fp.kind == FramePlan::Generated) {
+            ++gen;
+            if (std::fabs(fp.t - 0.5f) < 1e-6f) ++evenPhase;
+            lastT = fp.t;
+        } else if (fp.kind == FramePlan::Real)
+            ++real;
+        else
+            ++none;
+    }
+    std::printf("  lock x%d: generated %d (at t=0.5: %d), real %d, none %d\n", p.lock_factor(), gen, evenPhase, real, none);
+    CHECK(none == 0);
+    CHECK(p.lock_factor() == 2);
+    // Phase-locked 2x: alternate real and generated frames, generated exactly at 0.5.
+    CHECK_MSG(std::abs(gen - real) <= (gen + real) / 10, "gen %d real %d", gen, real);
+    CHECK(evenPhase == gen);
+    CHECK(std::fabs(lastT - 0.5f) < 1e-6f);
 }
 
 int main() { return afg::test::run_all(); }

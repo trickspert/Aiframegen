@@ -1,0 +1,36 @@
+package com.aero.framegen;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/** All user settings in one place. */
+final class Prefs {
+    static final String FILE = "aerofg";
+    static final String QUALITY = "quality";        // 0 performance, 1 balanced, 2 quality
+    static final String REFRESH = "refresh";        // target output Hz
+    static final String ENABLED = "enabled";        // false = pass-through (A/B compare)
+    static final String TINT = "tint";              // debug: tint generated frames
+    static final String STATS = "stats";            // small stats overlay
+    static final String ALL_APPS = "all_apps";      // run over any app, not only known games
+    static final String EXTRA_PKGS = "extra_pkgs";  // comma-separated package names
+    static final String TOUCH_SAFE = "touch_safe";  // window alpha 0.8 fallback for touch pass-through
+
+    static final float[] CAPTURE_SCALE = {0.5f, 0.67f, 1.0f};
+    static final String[] QUALITY_NAMES = {"Performance (50% capture)", "Balanced (67% capture)", "Quality (100% capture)"};
+    static final int[] REFRESH_OPTIONS = {60, 90, 120, 144};
+
+    private Prefs() {}
+
+    static SharedPreferences get(Context c) {
+        return c.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+    }
+
+    static int quality(Context c) { return get(c).getInt(QUALITY, 1); }
+    static int refresh(Context c) { return get(c).getInt(REFRESH, 120); }
+    static boolean enabled(Context c) { return get(c).getBoolean(ENABLED, true); }
+    static boolean tint(Context c) { return get(c).getBoolean(TINT, false); }
+    static boolean stats(Context c) { return get(c).getBoolean(STATS, true); }
+    static boolean allApps(Context c) { return get(c).getBoolean(ALL_APPS, false); }
+    static String extraPkgs(Context c) { return get(c).getString(EXTRA_PKGS, ""); }
+    static boolean touchSafe(Context c) { return get(c).getBoolean(TOUCH_SAFE, false); }
+}
