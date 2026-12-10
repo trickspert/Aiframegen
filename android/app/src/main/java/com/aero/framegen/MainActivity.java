@@ -106,6 +106,26 @@ public class MainActivity extends Activity {
                 + "smoothness to High, and in Game Booster turn off any frame-rate or refresh-rate limit for the game.", 12));
         col.addView(check("Force high refresh with root while running (restored on Stop)", Prefs.FORCE_HZ, true));
 
+        header("Anti-ghosting");
+        RadioGroup ag = new RadioGroup(this);
+        ag.setOrientation(RadioGroup.HORIZONTAL);
+        String[] agNames = {"Normal", "Strong"};
+        for (int i = 0; i < agNames.length; ++i) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(agNames[i]);
+            rb.setId(2000 + i);
+            ag.addView(rb);
+        }
+        ag.check(2000 + Prefs.antiGhost(this));
+        ag.setOnCheckedChangeListener((g, id) -> {
+            p.edit().putInt(Prefs.ANTI_GHOST, id - 2000).apply();
+            Engine.applyOptions(this);
+        });
+        col.addView(ag);
+        col.addView(text("Strong: where the two real frames disagree (fast or overlapping objects), show one "
+                + "clean frame instead of a blend. Less haze/double images, slightly less smooth there. "
+                + "Changes apply instantly. Quality (100% capture) also makes everything sharper.", 12));
+
         header("3. Games");
         col.addView(check("Run over every app (not only the games below)", Prefs.ALL_APPS, false));
         StringBuilder known = new StringBuilder();

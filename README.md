@@ -5,7 +5,7 @@ It captures the game from outside, generates the frames on the GPU with Vulkan c
 and draws them in an overlay that touches pass through. It works with Roblox, Minecraft
 (PojavLauncher/Bedrock), Brawl Stars and any other game, and never injects into the game.
 
-* **APK:** [`dist/AeroFrameGen-0.2.1-arm64.apk`](dist/AeroFrameGen-0.2.1-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
+* **APK:** [`dist/AeroFrameGen-0.3.0-arm64.apk`](dist/AeroFrameGen-0.3.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
 * **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md)
 
 ## Use on the phone
@@ -20,6 +20,22 @@ and draws them in an overlay that touches pass through. It works with Roblox, Mi
    at **half** the output rate (60 FPS for 120 Hz) for perfect 2x pacing.
 6. Use the notification to pause/resume (A/B compare) or stop. The stats line shows
    the source fps, output fps and the share of generated frames.
+
+## Less ghosting / haze
+
+* **Anti-ghosting: Strong** (main screen, applies instantly): where the two real frames disagree
+  (fast or overlapping objects), one clean frame is shown instead of a blend of both.
+* **Quality (100% capture)**: everything the overlay shows is captured and then scaled up;
+  at 67% the whole picture is a bit soft. Use 100% if `ingest` stays under ~8 ms.
+* 0.3.0 engine changes, measured against the true middle frame (PSNR, higher is better):
+
+  | scene | 0.2.1 | 0.3.0 |
+  |---|---|---|
+  | default (object + HUD) | 32.65 dB | 34.21 dB |
+  | camera zoom (driving forward) | 34.82 dB | 38.50 dB |
+  | 640x360 demo | 36.82 dB | 37.14 dB |
+  | phase t=0.25 (x3/x4 modes) | 37.08 dB | 42.61 dB |
+  | fast object against the background | 24.59 dB | 24.73 dB (known limit, see docs/PLAN.md) |
 
 ## Reading the stats line
 

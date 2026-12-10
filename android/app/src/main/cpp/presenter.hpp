@@ -31,6 +31,7 @@ struct Options {
     bool enabled = true;     // false: overlay is transparent, game shows through untouched
     bool debug_tint = false; // magenta tint on generated pixels
     float refresh_hz = 120.f;
+    int anti_ghost = 0;      // 0 normal, 1 strong (show one frame instead of blending earlier)
 };
 
 struct Counters {

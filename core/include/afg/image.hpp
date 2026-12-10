@@ -77,6 +77,41 @@ inline RGBf bilinear_rgb(const ImageRGBA8& img, float x, float y) {
     return o;
 }
 
+// Catmull-Rom weights for a sample at fraction f between texels 1 and 2 of 4.
+inline void catmull_rom_weights(float f, float w[4]) {
+    w[0] = f * (-0.5f + f * (1.0f - 0.5f * f));
+    w[1] = 1.0f + f * f * (-2.5f + 1.5f * f);
+    w[2] = f * (0.5f + f * (2.0f - 1.5f * f));
+    w[3] = f * f * (-0.5f + 0.5f * f);
+}
+
+// Sharp resampling: Catmull-Rom bicubic, clamped to the 2x2 neighbourhood so
+// edges do not ring. Bilinear at half-pixel offsets averages two texels, which
+// makes generated frames visibly softer than real ones (reads as haze at 120 Hz).
+inline RGBf bicubic_rgb(const ImageRGBA8& img, float x, float y) {
+    const float fx0 = std::floor(x), fy0 = std::floor(y);
+    const int x0 = int(fx0), y0 = int(fy0);
+    float wx[4], wy[4];
+    catmull_rom_weights(x - fx0, wx);
+    catmull_rom_weights(y - fy0, wy);
+    float acc[3] = {0, 0, 0}, lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0};
+    for (int j = 0; j < 4; ++j) {
+        float row[3] = {0, 0, 0};
+        for (int i = 0; i < 4; ++i) {
+            const uint8_t* q = img.clamped(x0 - 1 + i, y0 - 1 + j);
+            for (int c = 0; c < 3; ++c) {
+                row[c] += float(q[c]) * wx[i];
+                if ((i == 1 || i == 2) && (j == 1 || j == 2)) {
+                    lo[c] = std::min(lo[c], float(q[c]));
+                    hi[c] = std::max(hi[c], float(q[c]));
+                }
+            }
+        }
+        for (int c = 0; c < 3; ++c) acc[c] += row[c] * wy[j];
+    }
+    return {std::clamp(acc[0], lo[0], hi[0]), std::clamp(acc[1], lo[1], hi[1]), std::clamp(acc[2], lo[2], hi[2])};
+}
+
 inline float luma8(const uint8_t* p) {
     return (0.299f * float(p[0]) + 0.587f * float(p[1]) + 0.114f * float(p[2])) * (1.0f / 255.0f);
 }

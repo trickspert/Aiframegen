@@ -55,7 +55,7 @@ final class Engine {
 
     static synchronized void applyOptions(Context c) {
         if (handle != 0)
-            NativeBridge.nativeSetOptions(handle, Prefs.enabled(c), Prefs.tint(c), Prefs.refresh(c));
+            NativeBridge.nativeSetOptions(handle, Prefs.enabled(c), Prefs.tint(c), Prefs.refresh(c), Prefs.antiGhost(c));
     }
 
     static synchronized String stats() {

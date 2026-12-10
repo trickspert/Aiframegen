@@ -16,15 +16,15 @@ using namespace afg::test;
 
 static vkx::Context* g_ctx = nullptr;
 
-static void parity(const Scene& s, float t, double min_gpu_vs_cpu_psnr) {
+static void parity(const Scene& s, float t, double min_gpu_vs_cpu_psnr, const Params& prm = Params{}) {
     const auto A = render(s, 0.f), B = render(s, 1.f), gt = render(s, t);
-    CpuFrameGen cpu;
+    CpuFrameGen cpu(prm);
     cpu.estimate(A, B);
     const auto cpuOut = cpu.generate(t);
 
     vkx::FrameGenEngine eng;
     std::string err;
-    CHECK_MSG(eng.init(*g_ctx, s.w, s.h, Params{}, &err), "%s", err.c_str());
+    CHECK_MSG(eng.init(*g_ctx, s.w, s.h, prm, &err), "%s", err.c_str());
     // Use non-trivial slots to exercise ring indexing.
     CHECK(eng.upload(*g_ctx, 2, A));
     CHECK(eng.upload(*g_ctx, 0, B));
@@ -48,6 +48,15 @@ static void parity(const Scene& s, float t, double min_gpu_vs_cpu_psnr) {
 }
 
 TEST(gpu_matches_cpu_default_scene) { parity(Scene{}, 0.5f, 45.0); }
+
+TEST(gpu_matches_cpu_fast_object) {
+    Scene s;
+    s.bg_vx = 15, s.bg_vy = -7, s.fg_vx = -30, s.fg_vy = 14;
+    parity(s, 0.5f, 45.0);
+    Params capped;  // the optional smoothness cap must match too
+    capped.lambda_cap = 0.015f;
+    parity(s, 0.5f, 45.0, capped);
+}
 
 TEST(gpu_matches_cpu_odd_size_multi_phase) {
     Scene s;

@@ -10,10 +10,11 @@ layout(push_constant) uniform PC {
     int W, H, gw, gh;
     int flowOff, slotA, slotB;
     float t;
-    float kappa, occLo, occHi, occMinSep, occMargin;
+    float kappa, kappaCap, occLo, occHi, occMinSep, occMargin;
     float sceneCut, sceneFloor;
     int debugTint;  // 1: tint generated pixels (visual debugging on device)
     int statsBase;
+    int sharp;      // 1: final colours with clamped Catmull-Rom (matches afg::bicubic_rgb)
 } pc;
 
 vec3 fetch_rgb(int s, float x, float y) {
@@ -29,6 +30,38 @@ vec3 fetch_rgb(int s, float x, float y) {
     vec3 top = p00 + (p10 - p00) * fx;
     vec3 bot = p01 + (p11 - p01) * fx;
     return top + (bot - top) * fy;
+}
+
+void cr_weights(float f, out float w[4]) {
+    w[0] = f * (-0.5 + f * (1.0 - 0.5 * f));
+    w[1] = 1.0 + f * f * (-2.5 + 1.5 * f);
+    w[2] = f * (0.5 + f * (2.0 - 1.5 * f));
+    w[3] = f * f * (-0.5 + 0.5 * f);
+}
+
+// Clamped Catmull-Rom: sharper than bilinear at fractional positions, no ringing.
+vec3 fetch_rgb_sharp(int s, float x, float y) {
+    float fx0 = floor(x), fy0 = floor(y);
+    int x0 = int(fx0), y0 = int(fy0);
+    float wx[4], wy[4];
+    cr_weights(x - fx0, wx);
+    cr_weights(y - fy0, wy);
+    precise vec3 acc = vec3(0.0);
+    vec3 lo = vec3(255.0), hi = vec3(0.0);
+    for (int j = 0; j < 4; ++j) {
+        precise vec3 row = vec3(0.0);
+        int yy = clamp(y0 - 1 + j, 0, pc.H - 1);
+        for (int i = 0; i < 4; ++i) {
+            vec3 q = floor(texelFetch(ring, ivec3(clamp(x0 - 1 + i, 0, pc.W - 1), yy, s), 0).rgb * 255.0 + 0.5);
+            row += q * wx[i];
+            if ((i == 1 || i == 2) && (j == 1 || j == 2)) {
+                lo = min(lo, q);
+                hi = max(hi, q);
+            }
+        }
+        acc += row * wy[j];
+    }
+    return clamp(acc, lo, hi);
 }
 
 float rgb_err(vec3 a, vec3 b) { return (abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b)) * (1.0 / 765.0); }
@@ -69,11 +102,11 @@ void main() {
         vec3 a = fetch_rgb(pc.slotA, x - t * V.x, y - t * V.y);
         vec3 b = fetch_rgb(pc.slotB, x + (1.0 - t) * V.x, y + (1.0 - t) * V.y);
         float err = rgb_err(a, b);
-        float s = err + pc.kappa * l1(V, cand[0]);
+        float s = err + min(pc.kappa * l1(V, cand[0]), pc.kappaCap);
         if (s < bestScore) { bestScore = s; bestErr = err; ba = a; bb = b; bestV = V; }
     }
     float w = smoothstep(pc.occLo, pc.occHi, bestErr);
-    vec3 pick = t < 0.5 ? ba : bb;
+    bool pickB = t >= 0.5;
     if (w > 0.0) {
         vec2 O = bestV;
         float od = 0.0;
@@ -85,10 +118,15 @@ void main() {
             vec2 pa = vec2(x, y) - t * bestV, pb = vec2(x, y) + (1.0 - t) * bestV;
             float eA = rgb_err(ba, fetch_rgb(pc.slotB, pa.x + O.x, pa.y + O.y));
             float eB = rgb_err(bb, fetch_rgb(pc.slotA, pb.x - O.x, pb.y - O.y));
-            if (eA + pc.occMargin < eB) pick = bb;
-            else if (eB + pc.occMargin < eA) pick = ba;
+            if (eA + pc.occMargin < eB) pickB = true;
+            else if (eB + pc.occMargin < eA) pickB = false;
         }
     }
+    if (pc.sharp != 0) {  // same decisions, sharper samples
+        ba = fetch_rgb_sharp(pc.slotA, x - t * bestV.x, y - t * bestV.y);
+        bb = fetch_rgb_sharp(pc.slotB, x + (1.0 - t) * bestV.x, y + (1.0 - t) * bestV.y);
+    }
+    vec3 pick = pickB ? bb : ba;
     vec3 blend = ba + (bb - ba) * t;
     vec3 c = blend + (pick - blend) * w;
     if (pc.debugTint != 0) c = mix(c, vec3(255.0, 0.0, 255.0), 0.15 + 0.5 * w);

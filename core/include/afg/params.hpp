@@ -10,9 +10,16 @@ constexpr int kMaxLevels = 6;  // pyramid levels incl. L0 (half resolution)
 struct Params {
     int levels = 0;              // 0 = auto (coarsest min side >= 24 px, at most kMaxLevels)
     int coarse_radius = 4;       // full search radius at coarsest level, in half-motion units
+    int local_radius = 1;        // finer levels: search +-r around zero motion (1 = zero +-1;
+                                 // larger radii measured noisier on smooth textures)
     float lambda = 0.004f;       // smoothness: cost per level-px deviation from parent predictor
+    float lambda_cap = 1.0f;     // optional cap on that penalty (1 = off). 0.015 lets a small
+                                 // object moving against the background be tracked, but also
+                                 // admits spurious matches at occlusion edges (-1.2 dB on the
+                                 // demo scene), so it is off by default. Ignored at frame borders.
     float mu = 0.0005f;          // zero-motion bias per level-px
     float kappa = 0.002f;        // synth: candidate penalty per full-res px from bilinear vector
+    float kappa_cap = 0.004f;     // ...capped, so pixels of a fast object can take its vector
     float occ_lo = 0.06f;        // synth: per-pixel mismatch where occlusion fallback starts
     float occ_hi = 0.18f;        // synth: per-pixel mismatch where fallback is complete
     float occ_min_sep = 2.0f;    // synth: min full-res px between layers to run the side test
@@ -20,6 +27,7 @@ struct Params {
     float median_slack = 0.004f; // median vector adopted if its block SAD <= own SAD + slack
     float scene_cut = 0.35f;     // scene_score above which we duplicate instead of blend
     float scene_floor = 0.015f;  // ...and mean SAD must exceed this (static grain is not a cut)
+    int sharp = 1;               // synth: final colours with clamped Catmull-Rom instead of bilinear
 };
 
 // Level dimensions. L0 is half the input resolution.

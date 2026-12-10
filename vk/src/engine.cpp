@@ -31,7 +31,7 @@ struct PcDown {
 };
 struct PcSearch {
     int mode, lw, lh, gw, gh, offA, offB, inOff, pgw, pgh, outOff, radius;
-    float lambda, mu;
+    float lambda, mu, lambdaCap;
 };
 struct PcMedian {
     int lw, lh, gw, gh, offA, offB, inOff, outOff;
@@ -41,9 +41,10 @@ struct PcMedian {
 };
 struct PcSynth {
     int W, H, gw, gh, flowOff, slotA, slotB;
-    float t, kappa, occLo, occHi, occMinSep, occMargin, sceneCut, sceneFloor;
+    float t, kappa, kappaCap, occLo, occHi, occMinSep, occMargin, sceneCut, sceneFloor;
     int debugTint;
     int statsBase;
+    int sharp;
 };
 static_assert(sizeof(PcSynth) <= 128 && sizeof(PcSearch) <= 128, "push constants exceed guaranteed 128 bytes");
 
@@ -300,6 +301,7 @@ void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b, int pair) {
     s.lambda = p_.lambda;
     s.mu = p_.mu;
     s.radius = p_.coarse_radius;
+    s.lambdaCap = p_.lambda_cap;
 
     s.mode = 0;
     s.lw = ldims_[c].w, s.lh = ldims_[c].h, s.gw = gdims_[c].w, s.gh = gdims_[c].h;
@@ -310,6 +312,7 @@ void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b, int pair) {
 
     for (int l = c - 1; l >= 0; --l) {
         s.mode = 1;
+        s.radius = std::max(1, p_.local_radius);
         s.lw = ldims_[l].w, s.lh = ldims_[l].h, s.gw = gdims_[l].w, s.gh = gdims_[l].h;
         s.offA = pyr(a, l), s.offB = pyr(b, l);
         s.inOff = fl(pair, 2 * (l + 1) + 1), s.pgw = gdims_[l + 1].w, s.pgh = gdims_[l + 1].h;
@@ -332,8 +335,8 @@ void FrameGenEngine::cmd_synth(VkCommandBuffer cb, int a, int b, float t, bool t
             VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set0_, 0, nullptr);
     PcSynth ps{W_, H_, gdims_[0].w, gdims_[0].h, fl(pair, 2 * levels_ + 1), a, b, t,
-               p_.kappa, p_.occ_lo, p_.occ_hi, p_.occ_min_sep, p_.occ_margin, p_.scene_cut, p_.scene_floor, tint ? 1 : 0,
-               pair * kStatsWords};
+               p_.kappa, p_.kappa_cap, p_.occ_lo, p_.occ_hi, p_.occ_min_sep, p_.occ_margin, p_.scene_cut, p_.scene_floor, tint ? 1 : 0,
+               pair * kStatsWords, p_.sharp};
     dispatch(cb, synth_, &ps, sizeof(ps), W_, H_);
     barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);

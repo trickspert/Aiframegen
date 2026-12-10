@@ -117,6 +117,31 @@ TEST(static_hud_stays_sharp) {
     CHECK_MSG(p > 30.0, "hud psnr %.2f", p);
 }
 
+TEST(fast_object_moving_against_background) {
+    // A 56 px object moving 33 px/frame against a background moving the other
+    // way. Default settings: better than blending, not yet clean (known limit).
+    // With the optional smoothness cap the object itself is tracked exactly.
+    Scene s;
+    s.bg_vx = 15, s.bg_vy = -7, s.fg_vx = -30, s.fg_vy = 14;
+    const ImageRGBA8 A = render(s, 0.f), B = render(s, 1.f), gt = render(s, 0.5f);
+    const int x0 = int(s.fg_x0 + s.fg_vx * 0.5f) + 6, y0 = int(s.fg_y0 + s.fg_vy * 0.5f) + 6;
+    const int x1 = x0 + int(s.fg_size) - 12, y1 = y0 + int(s.fg_size) - 12;
+    const double blend = psnr(linear_blend(A, B, 0.5f), gt, 4);
+    CpuFrameGen def;
+    def.estimate(A, B);
+    const ImageRGBA8 o1 = def.generate(0.5f);
+    Params capped;
+    capped.lambda_cap = 0.015f;
+    CpuFrameGen cap(capped);
+    cap.estimate(A, B);
+    const ImageRGBA8 o2 = cap.generate(0.5f);
+    std::printf("  default: frame %.2f dB | lambda_cap 0.015: frame %.2f dB, object interior %.2f dB | blend %.2f\n",
+                psnr(o1, gt, 4), psnr(o2, gt, 4), psnr_region(o2, gt, x0, y0, x1, y1), blend);
+    CHECK(psnr(o1, gt, 4) > blend + 2.5);
+    CHECK(psnr_region(o2, gt, x0, y0, x1, y1) > 40.0);
+    CHECK(psnr(o2, gt, 4) > 27.5);
+}
+
 TEST(scene_cut_duplicates_nearest_frame) {
     Scene s1, s2;
     s2.bg_seed = 5;

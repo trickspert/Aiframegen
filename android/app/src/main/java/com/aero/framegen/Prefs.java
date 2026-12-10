@@ -14,6 +14,7 @@ final class Prefs {
     static final String ALL_APPS = "all_apps";      // run over any app, not only known games
     static final String EXTRA_PKGS = "extra_pkgs";  // comma-separated package names
     static final String TOUCH_SAFE = "touch_safe";  // window alpha 0.8 fallback for touch pass-through
+    static final String ANTI_GHOST = "anti_ghost";  // 0 normal, 1 strong
     static final String FORCE_HZ = "force_hz";      // root: raise the system minimum refresh rate while running
     static final String SAVED_MIN_HZ = "saved_min_hz", SAVED_PEAK_HZ = "saved_peak_hz";  // values to restore
 
@@ -35,5 +36,6 @@ final class Prefs {
     static boolean allApps(Context c) { return get(c).getBoolean(ALL_APPS, false); }
     static String extraPkgs(Context c) { return get(c).getString(EXTRA_PKGS, ""); }
     static boolean touchSafe(Context c) { return get(c).getBoolean(TOUCH_SAFE, false); }
+    static int antiGhost(Context c) { return get(c).getInt(ANTI_GHOST, 0); }
     static boolean forceHz(Context c) { return get(c).getBoolean(FORCE_HZ, true); }
 }

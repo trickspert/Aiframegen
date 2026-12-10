@@ -47,12 +47,13 @@ jboolean nSetOutput(JNIEnv* env, jclass, jlong h, jobject surface) {
     return JNI_TRUE;
 }
 
-void nSetOptions(JNIEnv*, jclass, jlong h, jboolean enabled, jboolean tint, jfloat hz) {
+void nSetOptions(JNIEnv*, jclass, jlong h, jboolean enabled, jboolean tint, jfloat hz, jint antiGhost) {
     if (!h) return;
     aero::Options o;
     o.enabled = enabled;
     o.debug_tint = tint;
     o.refresh_hz = hz;
+    o.anti_ghost = antiGhost;
     P(h)->set_options(o);
 }
 
@@ -75,7 +76,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeCreate", "(II)J", reinterpret_cast<void*>(nCreate)},
         {"nativeInputSurface", "(J)Landroid/view/Surface;", reinterpret_cast<void*>(nInputSurface)},
         {"nativeSetOutput", "(JLandroid/view/Surface;)Z", reinterpret_cast<void*>(nSetOutput)},
-        {"nativeSetOptions", "(JZZF)V", reinterpret_cast<void*>(nSetOptions)},
+        {"nativeSetOptions", "(JZZFI)V", reinterpret_cast<void*>(nSetOptions)},
         {"nativeStats", "(J)Ljava/lang/String;", reinterpret_cast<void*>(nStats)},
         {"nativeDestroy", "(J)V", reinterpret_cast<void*>(nDestroy)},
         {"nativeLastError", "()Ljava/lang/String;", reinterpret_cast<void*>(nLastError)},

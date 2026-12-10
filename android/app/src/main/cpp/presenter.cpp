@@ -482,6 +482,11 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
         VkImage src;
         uint32_t layer;
         if (rs.kind == afg::Resolved::Generated) {
+            // Normal = library defaults; strong = measured -0.2..0.4 dB PSNR on test
+            // scenes but no double images where the two frames disagree.
+            const afg::Params def;
+            if (opt_.anti_ghost) eng_.set_occlusion(0.03f, 0.10f);
+            else eng_.set_occlusion(def.occ_lo, def.occ_hi);
             eng_.cmd_synth(cb, rs.slot_a, rs.slot_b, rs.t, opt_.debug_tint, rs.pair);
             src = eng_.output_image();
             layer = 0;

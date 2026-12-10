@@ -14,8 +14,8 @@ layout(push_constant) uniform PC {
     int inOff;           // parent field (mode 1) or field to refine (mode 2)
     int pgw, pgh;        // parent grid size (mode 1)
     int outOff;
-    int radius;
-    float lambda, mu;
+    int radius;          // mode 0: full search; mode 1: search around zero motion
+    float lambda, mu, lambdaCap;
 } pc;
 
 float median5(float v[5]) {
@@ -52,12 +52,21 @@ void main() {
         vec2 pred = vec2(median5(px5), median5(py5));
         for (int k = 0; k < 6; ++k) {
             ivec2 c = ivec2(0);
-            if (k < 5) c = ivec2(2.0 * flow_at(pc.inOff, pc.pgw, pc.pgh, pbx + kPred[k].x, pby + kPred[k].y).xy);
-            for (int dy = -1; dy <= 1; ++dy)
-                for (int dx = -1; dx <= 1; ++dx) {
+            int r = max(1, pc.radius);
+            if (k < 5) {
+                c = ivec2(2.0 * flow_at(pc.inOff, pc.pgw, pc.pgh, pbx + kPred[k].x, pby + kPred[k].y).xy);
+                r = 1;
+            }
+            for (int dy = -r; dy <= r; ++dy)
+                for (int dx = -r; dx <= r; ++dx) {
                     int ux = c.x + dx, uy = c.y + dy;
                     float cst = block_cost_int(pc.offA, pc.offB, pc.lw, pc.lh, b.x, b.y, ux, uy);
-                    float s = cst + pc.lambda * l1(vec2(ux, uy), pred) + pc.mu * float(abs(ux) + abs(uy));
+                    // Truncated smoothness, so an object moving unlike its surroundings can
+                    // win; not at the frame border, where clamped samples fake good matches.
+                    bool inside = b.x * 8 - abs(ux) >= 0 && b.y * 8 - abs(uy) >= 0 &&
+                                  (b.x + 1) * 8 + abs(ux) <= pc.lw && (b.y + 1) * 8 + abs(uy) <= pc.lh;
+                    float pen = pc.lambda * l1(vec2(ux, uy), pred);
+                    float s = cst + (inside ? min(pen, pc.lambdaCap) : pen) + pc.mu * float(abs(ux) + abs(uy));
                     if (s < best) { best = s; bestCost = cst; bu = vec2(ux, uy); }
                 }
         }

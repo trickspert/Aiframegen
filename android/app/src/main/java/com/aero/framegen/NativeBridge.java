@@ -16,7 +16,7 @@ final class NativeBridge {
     static native Surface nativeInputSurface(long handle);
     /** Attach the overlay surface (null detaches). */
     static native boolean nativeSetOutput(long handle, Surface surface);
-    static native void nativeSetOptions(long handle, boolean enabled, boolean debugTint, float refreshHz);
+    static native void nativeSetOptions(long handle, boolean enabled, boolean debugTint, float refreshHz, int antiGhost);
     static native String nativeStats(long handle);
     static native void nativeDestroy(long handle);
     static native String nativeLastError();

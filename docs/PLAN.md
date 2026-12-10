@@ -76,6 +76,18 @@ Key algorithm choices and the measured reason:
 **Not verified yet (needs the phone):** touch pass-through of the accessibility
 overlay on One UI, AHB import layout on Adreno 830, real GPU timings, latency.
 
+## 4b. Ghosting work (0.3.0)
+
+* Per-pixel vector choice: the penalty for leaving the smooth (bilinear) vector is capped
+  (`kappa_cap`), so pixels at object edges take their object's vector instead of being dragged
+  to the background's. Largest single gain (+1.6 dB default scene, +3.7 dB zoom).
+* Final colours use clamped Catmull-Rom instead of bilinear (no half-pixel blur in generated frames).
+* Known limit: a small object moving *against* the background (e.g. 56 px at 33 px/frame) is lost by
+  the coarse levels (8x8 blocks there are larger than the object) and the smoothness prior. Capping
+  that prior (`lambda_cap = 0.015`) tracks it exactly (object 41 dB), but admits spurious matches
+  at occlusion edges in other content (-1.2 dB), so it is off. Next step: temporal predictors (the
+  previous pair's vectors) so a moving object keeps its motion from frame to frame.
+
 ## 5. Roadmap
 
 | Phase | Deliverable | Status |

@@ -57,6 +57,9 @@ public:
     int height() const { return H_; }
     void set_params(const afg::Params& p) { p_ = p; }
     const afg::Params& params() const { return p_; }
+    // Mismatch range over which synthesis switches from blending both frames to
+    // showing one (lower = less ghosting, slightly more judder). Next cmd_synth.
+    void set_occlusion(float lo, float hi) { p_.occ_lo = lo, p_.occ_hi = hi; }
 
     // --- Synchronous helpers for desktop tools and tests ---------------------
     bool upload(Context& ctx, int slot, const afg::ImageRGBA8& img);

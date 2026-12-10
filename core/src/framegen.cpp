@@ -124,18 +124,24 @@ FlowField refine_level(const Plane& A, const Plane& B, const FlowField& parent, 
             float best = std::numeric_limits<float>::max(), bestCost = 0;
             int bux = 0, buy = 0;
             for (int k = 0; k < 6; ++k) {
-                int cx = 0, cy = 0;
+                int cx = 0, cy = 0, r = std::max(1, p.local_radius);  // k == 5: search around zero
                 if (k < 5) {
                     const Vec2 c = parent.at(pbx + kPred[k][0], pby + kPred[k][1]);
                     cx = int(2.f * c.x);
                     cy = int(2.f * c.y);
+                    r = 1;
                 }
-                for (int dy = -1; dy <= 1; ++dy)
-                    for (int dx = -1; dx <= 1; ++dx) {
+                for (int dy = -r; dy <= r; ++dy)
+                    for (int dx = -r; dx <= r; ++dx) {
                         const int ux = cx + dx, uy = cy + dy;
                         const float cst = block_cost_int(A, B, bx, by, ux, uy);
-                        const float s = cst + p.lambda * l1(float(ux), float(uy), predx, predy) +
-                                        p.mu * float(std::abs(ux) + std::abs(uy));
+                        // Capped smoothness, but only where both blocks lie inside the
+                        // frame: at the border clamped samples can fake a good match.
+                        const bool inside = bx * kBlock - std::abs(ux) >= 0 && by * kBlock - std::abs(uy) >= 0 &&
+                                            (bx + 1) * kBlock + std::abs(ux) <= A.w && (by + 1) * kBlock + std::abs(uy) <= A.h;
+                        const float pen = p.lambda * l1(float(ux), float(uy), predx, predy);
+                        const float zb = p.mu * float(std::abs(ux) + std::abs(uy));
+                        const float s = cst + (inside ? std::min(pen, p.lambda_cap) : pen) + zb;
                         if (s < best) {
                             best = s;
                             bestCost = cst;
@@ -195,13 +201,14 @@ FlowField vector_median(const Plane& A, const Plane& B, const FlowField& in, con
                     med = n[a];
                 }
             }
+            const Vec2 own = n[4];
+            const float ownCost = in.cost[idx];
             // Verify: adopt the median only if it explains this block about as
             // well as its own vector. Outliers on ambiguous texture get fixed,
             // genuine small objects (HUD, thin geometry) keep their motion.
-            const Vec2 own = n[4];
             if (med.x != own.x || med.y != own.y) {
                 const float cm = block_cost_bilinear(A, B, bx, by, med.x, med.y);
-                if (cm <= in.cost[idx] + p.median_slack) {
+                if (cm <= ownCost + p.median_slack) {
                     f.u[idx] = med;
                     f.cost[idx] = cm;
                 }
@@ -283,7 +290,7 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
                 const RGBf a = bilinear_rgb(A, float(x) - t * V.x, float(y) - t * V.y);
                 const RGBf b = bilinear_rgb(B, float(x) + (1.f - t) * V.x, float(y) + (1.f - t) * V.y);
                 const float err = rgb_err(a, b);
-                const float score = err + p.kappa * l1(V.x, V.y, cand[0].x, cand[0].y);
+                const float score = err + std::min(p.kappa * l1(V.x, V.y, cand[0].x, cand[0].y), p.kappa_cap);
                 if (score < bestScore) {
                     bestScore = score;
                     bestErr = err;
@@ -293,7 +300,7 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
                 }
             }
             const float w = smoothstep(p.occ_lo, p.occ_hi, bestErr);
-            RGBf pick = t < 0.5f ? ba : bb;  // default: temporally nearest side
+            bool pickB = t >= 0.5f;  // default: temporally nearest side
             if (w > 0.f) {
                 ++fallback;
                 // Occlusion side test. O = candidate most unlike the chosen vector
@@ -310,11 +317,15 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
                     const float bx = float(x) + (1.f - t) * bestV.x, by = float(y) + (1.f - t) * bestV.y;
                     const float eA = rgb_err(ba, bilinear_rgb(B, ax + O.x, ay + O.y));
                     const float eB = rgb_err(bb, bilinear_rgb(A, bx - O.x, by - O.y));
-                    if (eA + p.occ_margin < eB) pick = bb;
-                    else if (eB + p.occ_margin < eA) pick = ba;
+                    if (eA + p.occ_margin < eB) pickB = true;
+                    else if (eB + p.occ_margin < eA) pickB = false;
                 }
             }
-            const RGBf& nearest = pick;
+            if (p.sharp) {  // same decisions, sharper samples
+                ba = bicubic_rgb(A, float(x) - t * bestV.x, float(y) - t * bestV.y);
+                bb = bicubic_rgb(B, float(x) + (1.f - t) * bestV.x, float(y) + (1.f - t) * bestV.y);
+            }
+            const RGBf& nearest = pickB ? bb : ba;
             auto mixc = [&](float av, float bv, float nv) {
                 const float blend = av + (bv - av) * t;
                 const float v = blend + (nv - blend) * w;
