@@ -19,7 +19,7 @@ else()
 endif()
 
 # ---- portable core (CPU reference + pacer) ----
-add_library(afg_core STATIC core/src/framegen.cpp core/src/pacer.cpp core/src/post.cpp core/src/ai.cpp)
+add_library(afg_core STATIC core/src/framegen.cpp core/src/pacer.cpp core/src/post.cpp core/src/ai.cpp core/src/neural_look.cpp)
 target_include_directories(afg_core PUBLIC core/include)
 
 # ---- Vulkan engine (shared with Android) ----

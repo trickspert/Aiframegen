@@ -247,6 +247,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------- hyper realistic
     private Segmented passesSeg, upscalerSeg, lookSeg;
     private Switch hyperSwitch;
+    private SeekBar neuralSlider;
     private LookPreview preview;
     private TextView costLine;
     private boolean syncing;
@@ -260,14 +261,16 @@ public class MainActivity extends Activity {
         TextView t = Ui.text(this, "HYPER REALISTIC", 18, Ui.CYAN, Ui.BOLD);
         t.setLetterSpacing(0.08f);
         titles.addView(t);
-        titles.addView(Ui.text(this, "AI frame generation + Aero SR upscaling + Photoreal lighting", 12, Ui.SUB, null));
+        titles.addView(Ui.text(this, "AI frame generation + Aero SR + Photoreal lighting + AI realism", 12, Ui.SUB, null));
         head.addView(titles, Ui.weight(1));
         hyperSwitch = new Switch(this);
         styleSwitch(hyperSwitch);
         hyperSwitch.setChecked(Prefs.hyperRealistic(this));
         hyperSwitch.setOnCheckedChangeListener((v, on) -> {
             if (syncing) return;
-            p.edit().putInt(Prefs.PASSES, on ? 4 : 1).putInt(Prefs.UPSCALER, on ? 1 : 0).putInt(Prefs.LOOK, on ? 4 : 0).apply();
+            p.edit().putInt(Prefs.PASSES, on ? 4 : 1).putInt(Prefs.UPSCALER, on ? 1 : 0).putInt(Prefs.LOOK, on ? 4 : 0)
+                    .putInt(Prefs.NEURAL, on ? 80 : 0).apply();
+            if (neuralSlider != null) neuralSlider.setProgress(on ? 80 : 0);
             syncHyper();
             Engine.applyOptions(this);
         });
@@ -304,6 +307,9 @@ public class MainActivity extends Activity {
             Engine.applyOptions(this);
         });
         card.addView(lookSeg);
+        LinearLayout ns = slider("AI realism (neural network)", Prefs.NEURAL, 0, 100, Prefs.neural(this), v -> v == 0 ? "Off" : v + "%");
+        neuralSlider = (SeekBar) ns.getChildAt(1);
+        card.addView(ns);
         card.addView(slider("Look strength", Prefs.LOOK_STRENGTH, 0, 150, Prefs.lookStrength(this), v -> v + "%"));
         card.addView(slider("Sharpness", Prefs.SHARPEN, -1, 100, Prefs.sharpen(this), v -> v < 0 ? "Auto" : v + "%"));
         costLine = Ui.text(this, "", 12, Ui.SUB, null);
@@ -355,13 +361,14 @@ public class MainActivity extends Activity {
         upscalerSeg.select(Prefs.upscaler(this));
         lookSeg.select(Prefs.look(this));
         syncing = false;
-        preview.update(Prefs.look(this), Prefs.lookStrength(this) / 100f, Prefs.sharpenValue(this));
+        preview.update(Prefs.look(this), Prefs.lookStrength(this) / 100f, Prefs.sharpenValue(this), Prefs.neural(this) / 100f);
         String[] passCost = {"lightest", "standard", "about 2x synth cost", "about 2x synth + temporal motion",
                 "Hyper + learned blend at uncertain pixels"};
         String[] lookInfo = {"", " · Natural: gentle local contrast", " · Vivid: punchy colour", " · Cinema: film grade, warm, bloom",
                 " · Photoreal: local tone mapping, contact-shadow depth, highlight shine, steady over time"};
         String s = "Passes: " + passCost[Prefs.passes(this)] + lookInfo[Prefs.look(this)];
         if (Prefs.upscaler(this) == 1) s += " · Aero SR renders at screen resolution";
+        if (Prefs.neural(this) > 0) s += " · AI realism: a 187k-weight network re-lights each frame toward real photos";
         if (Prefs.look(this) != 0 || Prefs.upscaler(this) == 1)
             s += " · post passes also apply when the game already matches your refresh rate";
         costLine.setText(s);

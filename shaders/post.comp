@@ -2,6 +2,7 @@
 // Aero SR upscale + look filter, one output pixel per thread. Mirrors afg::post_process.
 #extension GL_GOOGLE_include_directive : require
 #include "post_common.glsl"
+#include "nl_common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 6, rgba8) uniform writeonly image2D finalImg;
@@ -14,7 +15,42 @@ layout(push_constant) uniform PC {
     int gw, gh, gridOff;
     float sharpen, clarity, hdr, contrast, vibrance, warmth, bloom, vignette;
     float shadows, shine;
+    float neural;        // Neural Look strength (0 = off)
+    int nlGridOff, nlGw, nlGh;
+    int nlGw1, nlGb1, nlGw2, nlGb2;  // guide MLP weight offsets
 } pc;
+
+// Neural Look: guide MLP + trilinear grid slice + 3x4 affine (mirrors afg::nl::apply).
+vec3 neural_apply(vec3 c, float u, float v) {
+    float z = nl[pc.nlGb2];
+    for (int i = 0; i < 8; ++i) {
+        float a = nl[pc.nlGb1 + i] + nl[pc.nlGw1 + i * 3] * c.r + nl[pc.nlGw1 + i * 3 + 1] * c.g + nl[pc.nlGw1 + i * 3 + 2] * c.b;
+        z += nl[pc.nlGw2 + i] * max(a, 0.0);
+    }
+    float gz = 1.0 / (1.0 + exp(-z));
+    float ix = clamp(u * float(pc.nlGw) - 0.5, 0.0, float(pc.nlGw - 1));
+    float iy = clamp(v * float(pc.nlGh) - 0.5, 0.0, float(pc.nlGh - 1));
+    float iz = clamp(gz * 8.0 - 0.5, 0.0, 7.0);
+    int x0 = int(floor(ix)), y0 = int(floor(iy)), z0 = int(floor(iz));
+    int x1 = min(x0 + 1, pc.nlGw - 1), y1 = min(y0 + 1, pc.nlGh - 1), z1 = min(z0 + 1, 7);
+    float fx = ix - float(x0), fy = iy - float(y0), fz = iz - float(z0);
+    int cells = pc.nlGw * pc.nlGh;
+    float A[12];
+    for (int k = 0; k < 12; ++k) {
+        int b0 = pc.nlGridOff + (k * 8 + z0) * cells, b1 = pc.nlGridOff + (k * 8 + z1) * cells;
+        float c00 = nl[b0 + y0 * pc.nlGw + x0] + (nl[b0 + y0 * pc.nlGw + x1] - nl[b0 + y0 * pc.nlGw + x0]) * fx;
+        float c01 = nl[b0 + y1 * pc.nlGw + x0] + (nl[b0 + y1 * pc.nlGw + x1] - nl[b0 + y1 * pc.nlGw + x0]) * fx;
+        float c10 = nl[b1 + y0 * pc.nlGw + x0] + (nl[b1 + y0 * pc.nlGw + x1] - nl[b1 + y0 * pc.nlGw + x0]) * fx;
+        float c11 = nl[b1 + y1 * pc.nlGw + x0] + (nl[b1 + y1 * pc.nlGw + x1] - nl[b1 + y1 * pc.nlGw + x0]) * fx;
+        float e0 = c00 + (c01 - c00) * fy, e1 = c10 + (c11 - c10) * fy;
+        A[k] = e0 + (e1 - e0) * fz;
+    }
+    vec3 o;
+    o.r = A[0] * c.r + A[1] * c.g + A[2] * c.b + A[3];
+    o.g = A[4] * c.r + A[5] * c.g + A[6] * c.b + A[7];
+    o.b = A[8] * c.r + A[9] * c.g + A[10] * c.b + A[11];
+    return clamp(o, 0.0, 1.0);
+}
 
 vec3 px(int x, int y) { return post_fetch(pc.srcLayer, pc.W, pc.H, x, y); }
 
@@ -75,6 +111,8 @@ void main() {
         vec3 mn = min(c, min(min(n, s), min(e, w))), mx = max(c, max(max(n, s), max(e, w)));
         c = clamp(c + pc.sharpen * (4.0 * c - n - s - e - w) * 0.25, mn, mx);
     }
+    if (pc.neural > 0.0)
+        c = c + (neural_apply(c, (float(o.x) + 0.5) / float(pc.DW), (float(o.y) + 0.5) / float(pc.DH)) - c) * pc.neural;
     vec4 G = vec4(0.0, 0.0, 0.0, 0.5);
     if (pc.grid != 0) {
         float gx = (sx + 0.5) / 16.0 - 0.5, gy = (sy + 0.5) / 16.0 - 0.5;

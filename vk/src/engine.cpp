@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "afg/neural_look.hpp"
+
 namespace vkx {
 
 namespace {
@@ -30,6 +32,15 @@ const uint32_t kPostReduce[] = {
 const uint32_t kPost[] = {
 #include "post.spv.inc"
 };
+const uint32_t kNlInput[] = {
+#include "nl_input.spv.inc"
+};
+const uint32_t kNlConv[] = {
+#include "nl_conv.spv.inc"
+};
+const uint32_t kNlFc[] = {
+#include "nl_fc.spv.inc"
+};
 
 // Push-constant blocks; field order must match the shaders exactly.
 struct PcIngest {
@@ -55,6 +66,19 @@ struct PcPost {
     int W, H, DW, DH, srcLayer, upscale, grid, gw, gh, gridOff;
     float sharpen, clarity, hdr, contrast, vibrance, warmth, bloom, vignette;
     float shadows, shine;
+    float neural;
+    int nlGridOff, nlGw, nlGh, nlGw1, nlGb1, nlGw2, nlGb2;
+};
+static_assert(sizeof(PcPost) <= 128, "post push constants");
+struct PcNlInput {
+    int W, H, srcLayer, lw, lh, outOff;
+};
+struct PcNlConv {
+    int inOff, outOff, wOff, bOff, cin, cout, iw, ih, ow, oh, stride, relu, k, addOff;
+    float history;
+};
+struct PcNlFc {
+    int inOff, n, w1, b1, w2, b2, outOff;
 };
 struct PcMedian {
     int lw, lh, gw, gh, offA, offB, inOff, outOff;
@@ -162,6 +186,30 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     finalW_ = W_, finalH_ = H_;
     if (!ctx.create_image(W_, H_, 1, fmt, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, final_))
         return fail("final image");
+    {  // Neural Look: weights + scratch (activations, grid) in one buffer
+        const auto& L = afg::nl::layout();
+        const auto& wts = afg::nl::weights();
+        if (int(wts.size()) != L.total) return fail("neural look weights size");
+        nlScratch_ = L.total;
+        const int lo = 3 * afg::nl::kLowLong * afg::nl::kLowShort;
+        nlTotal_ = nlScratch_ + lo + lo * 8 / 3 / 4 + lo * 16 / 3 / 16 + lo * 32 / 3 / 64 + 3 * (lo * 64 / 3 / 256) + 4096 + 128 +
+                   afg::nl::kCoeffs * afg::nl::kBins * (lo / 3 / 256);
+        if (!ctx.create_buffer(VkDeviceSize(nlTotal_) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, dl,
+                               nl_))
+            return fail("neural look buffer");
+        Buffer st;
+        if (!ctx.create_buffer(VkDeviceSize(wts.size()) * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, st))
+            return fail("neural look staging");
+        std::memcpy(st.mapped, wts.data(), wts.size() * 4);
+        VkCommandBuffer cb = ctx.begin_once();
+        VkBufferCopy bc{0, 0, VkDeviceSize(wts.size()) * 4};
+        vkCmdCopyBuffer(cb, st.buf, nl_.buf, 1, &bc);
+        vkCmdFillBuffer(cb, nl_.buf, VkDeviceSize(nlScratch_) * 4, VkDeviceSize(nlTotal_ - nlScratch_) * 4, 0);
+        const bool ok = ctx.submit_once(cb);
+        ctx.destroy_buffer(st);
+        if (!ok) return fail("neural look upload");
+    }
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
@@ -169,7 +217,7 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     if (vkCreateSampler(ctx.device, &sci, nullptr, &sampler_) != VK_SUCCESS) return fail("sampler");
 
     const VkShaderStageFlags cs = VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayoutBinding b0[9] = {
+    VkDescriptorSetLayoutBinding b0[10] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, cs, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr},
         {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr},
@@ -179,9 +227,10 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
         {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, cs, nullptr},   // final (post output)
         {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr},  // post grid
         {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, cs, nullptr},  // out, sampled by post
+        {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr},          // neural look weights + scratch
     };
     VkDescriptorSetLayoutCreateInfo dl0{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dl0.bindingCount = 9;
+    dl0.bindingCount = 10;
     dl0.pBindings = b0;
     if (vkCreateDescriptorSetLayout(ctx.device, &dl0, nullptr, &set0Layout_) != VK_SUCCESS) return fail("set0 layout");
     VkDescriptorSetLayoutBinding b1 = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, cs, nullptr};
@@ -200,7 +249,7 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     if (vkCreatePipelineLayout(ctx.device, &plci, nullptr, &layout_) != VK_SUCCESS) return fail("pipeline layout");
 
     VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 + 64},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5},
                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -241,7 +290,9 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     if (!make_pipeline(ctx, kIngest, sizeof(kIngest), ingest_) || !make_pipeline(ctx, kDown, sizeof(kDown), down_) ||
         !make_pipeline(ctx, kSearch, sizeof(kSearch), search_) || !make_pipeline(ctx, kMedian, sizeof(kMedian), median_) ||
         !make_pipeline(ctx, kSynth, sizeof(kSynth), synth_) || !make_pipeline(ctx, kTproj, sizeof(kTproj), tproj_) ||
-        !make_pipeline(ctx, kPostReduce, sizeof(kPostReduce), postReduce_) || !make_pipeline(ctx, kPost, sizeof(kPost), post_p_))
+        !make_pipeline(ctx, kPostReduce, sizeof(kPostReduce), postReduce_) || !make_pipeline(ctx, kPost, sizeof(kPost), post_p_) ||
+        !make_pipeline(ctx, kNlInput, sizeof(kNlInput), nlInput_) || !make_pipeline(ctx, kNlConv, sizeof(kNlConv), nlConv_) ||
+        !make_pipeline(ctx, kNlFc, sizeof(kNlFc), nlFc_))
         return fail("compute pipeline creation");
 
     VkCommandBuffer cb = ctx.begin_once();
@@ -259,7 +310,7 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
 void FrameGenEngine::destroy(Context& ctx) {
     if (!ctx.device) return;
     vkDeviceWaitIdle(ctx.device);
-    for (Pipe* p : {&ingest_, &down_, &search_, &median_, &synth_, &tproj_, &postReduce_, &post_p_})
+    for (Pipe* p : {&ingest_, &down_, &search_, &median_, &synth_, &tproj_, &postReduce_, &post_p_, &nlInput_, &nlConv_, &nlFc_})
         if (p->p) vkDestroyPipeline(ctx.device, p->p, nullptr), p->p = VK_NULL_HANDLE;
     if (pool_) vkDestroyDescriptorPool(ctx.device, pool_, nullptr);
     if (layout_) vkDestroyPipelineLayout(ctx.device, layout_, nullptr);
@@ -277,6 +328,7 @@ void FrameGenEngine::destroy(Context& ctx) {
     ctx.destroy_image(final_);
     ctx.destroy_buffer(post_);
     ctx.destroy_buffer(probe_);
+    ctx.destroy_buffer(nl_);
     ctx.destroy_buffer(pyr_);
     ctx.destroy_buffer(flow_);
     ctx.destroy_buffer(stats_);
@@ -420,8 +472,9 @@ void FrameGenEngine::write_post_descriptors(Context& ctx) {
     VkDescriptorImageInfo fin{VK_NULL_HANDLE, final_.view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo pb{post_.buf, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo outS{sampler_, out_.view, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w[3] = {};
-    for (int i = 0; i < 3; ++i) {
+    VkDescriptorBufferInfo nb{nl_.buf, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w[4] = {};
+    for (int i = 0; i < 4; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstSet = set0_;
         w[i].dstBinding = uint32_t(6 + i);
@@ -433,7 +486,9 @@ void FrameGenEngine::write_post_descriptors(Context& ctx) {
     w[1].pBufferInfo = &pb;
     w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w[2].pImageInfo = &outS;
-    vkUpdateDescriptorSets(ctx.device, 3, w, 0, nullptr);
+    w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    w[3].pBufferInfo = &nb;
+    vkUpdateDescriptorSets(ctx.device, 4, w, 0, nullptr);
 }
 
 void FrameGenEngine::cmd_probe(VkCommandBuffer cb, int slot, int x, int y) {
@@ -462,6 +517,53 @@ bool FrameGenEngine::ensure_final(Context& ctx, int w, int h) {
     return true;
 }
 
+void FrameGenEngine::cmd_neural(VkCommandBuffer cb, int srcLayer, float history) {
+    const auto& L = afg::nl::layout();
+    const int lw = W_ >= H_ ? afg::nl::kLowLong : afg::nl::kLowShort, lh = W_ >= H_ ? afg::nl::kLowShort : afg::nl::kLowLong;
+    int off = nlScratch_;
+    auto take = [&](int n) {
+        const int o = off;
+        off += n;
+        return o;
+    };
+    const int lo = take(3 * lw * lh);
+    PcNlInput in{W_, H_, srcLayer, lw, lh, lo};
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, nlInput_.p);
+    vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(in), &in);
+    vkCmdDispatch(cb, groups(lw), groups(lh), 1);
+    cs_barrier(cb);
+    auto conv = [&](const afg::nl::Layer& l, int inOff, int iw, int ih, int s, bool relu, int& ow, int& oh, int addOff = -1,
+                    int outOff = -1, float hist = 0.f) {
+        ow = (iw - 1) / s + 1, oh = (ih - 1) / s + 1;
+        if (outOff < 0) outOff = take(l.cout * ow * oh);
+        PcNlConv c{inOff, outOff, l.w, l.b, l.cin, l.cout, iw, ih, ow, oh, s, relu ? 1 : 0, l.k, addOff, hist};
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, nlConv_.p);
+        vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+        vkCmdDispatch(cb, groups(ow), groups(oh), uint32_t(l.cout));
+        cs_barrier(cb);
+        return outOff;
+    };
+    int w1, h1, w2, h2, w3, h3, w4, h4, t1, t2, g1w, g1h, g2w, g2h;
+    const int a1 = conv(L.c1, lo, lw, lh, 2, true, w1, h1);
+    const int a2 = conv(L.c2, a1, w1, h1, 2, true, w2, h2);
+    const int a3 = conv(L.c3, a2, w2, h2, 2, true, w3, h3);
+    const int f = conv(L.c4, a3, w3, h3, 2, true, w4, h4);
+    const int l1 = conv(L.l1, f, w4, h4, 1, true, t1, t2);
+    const int loc = conv(L.l2, l1, w4, h4, 1, false, t1, t2);
+    const int g1 = conv(L.g1, f, w4, h4, 2, true, g1w, g1h);
+    const int g2 = conv(L.g2, g1, g1w, g1h, 2, true, g2w, g2h);
+    const int glo = take(64);
+    PcNlFc fc{g2, g2w * g2h, L.f1.w, L.f1.b, L.f2.w, L.f2.b, glo};
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, nlFc_.p);
+    vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(fc), &fc);
+    vkCmdDispatch(cb, 1, 1, 1);
+    cs_barrier(cb);
+    // The grid lives at a fixed offset (end of the buffer) so its history survives frames.
+    nlGridOff_ = nlTotal_ - afg::nl::kCoeffs * afg::nl::kBins * w4 * h4;
+    conv(L.fuse, loc, w4, h4, 1, false, t1, t2, glo, nlGridOff_, history);
+    nlGw_ = w4, nlGh_ = h4;
+}
+
 void FrameGenEngine::cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostParams& p, float history) {
     // Sources were written by compute (ingest/synth); the previous frame's final
     // image may still be read by the transfer that copied it to the swapchain.
@@ -469,6 +571,7 @@ void FrameGenEngine::cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostP
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set0_, 0, nullptr);
     const bool grid = p.needs_grid();
     const int cells = postGw_ * postGh_;
+    if (p.neural > 0.f) cmd_neural(cb, srcLayer, history);
     if (grid) {
         PcPostReduce r{0, W_, H_, srcLayer, postGw_, postGh_, 0, cells, p.bloom_thr, std::clamp(history, 0.f, 0.95f)};
         dispatch(cb, postReduce_, &r, sizeof(r), postGw_, postGh_);
@@ -478,7 +581,9 @@ void FrameGenEngine::cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostP
         cs_barrier(cb);
     }
     PcPost pp{W_, H_, finalW_, finalH_, srcLayer, p.upscale, grid ? 1 : 0, postGw_, postGh_, cells,
-              p.sharpen, p.clarity, p.hdr, p.contrast, p.vibrance, p.warmth, p.bloom, p.vignette, p.shadows, p.shine};
+              p.sharpen, p.clarity, p.hdr, p.contrast, p.vibrance, p.warmth, p.bloom, p.vignette, p.shadows, p.shine,
+              p.neural, nlGridOff_, nlGw_, nlGh_, afg::nl::layout().gw1.w, afg::nl::layout().gw1.b, afg::nl::layout().gw2.w,
+              afg::nl::layout().gw2.b};
     dispatch(cb, post_p_, &pp, sizeof(pp), finalW_, finalH_);
     barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);

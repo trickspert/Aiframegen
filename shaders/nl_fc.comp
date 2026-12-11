@@ -1,0 +1,23 @@
+#version 450
+// Neural Look global path: spatial mean of the 64-channel map, then 64-64 (ReLU) and 64-64.
+#extension GL_GOOGLE_include_directive : require
+#include "nl_common.glsl"
+layout(local_size_x = 64) in;
+layout(push_constant) uniform PC {
+    int inOff, n, w1, b1, w2, b2, outOff;
+} pc;
+shared float m[64], h[64];
+void main() {
+    int o = int(gl_LocalInvocationID.x);
+    float s = 0.0;
+    for (int i = 0; i < pc.n; ++i) s += nl[pc.inOff + o * pc.n + i];
+    m[o] = s / float(pc.n);
+    barrier();
+    float a = nl[pc.b1 + o];
+    for (int i = 0; i < 64; ++i) a += nl[pc.w1 + o * 64 + i] * m[i];
+    h[o] = max(a, 0.0);
+    barrier();
+    a = nl[pc.b2 + o];
+    for (int i = 0; i < 64; ++i) a += nl[pc.w2 + o * 64 + i] * h[i];
+    nl[pc.outOff + o] = a;
+}

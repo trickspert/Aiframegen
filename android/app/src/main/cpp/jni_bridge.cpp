@@ -50,7 +50,7 @@ jboolean nSetOutput(JNIEnv* env, jclass, jlong h, jobject surface) {
 }
 
 jintArray nPostPreview(JNIEnv* env, jclass, jintArray argb, jint w, jint h, jint look, jint upscaler, jfloat strength,
-                       jfloat sharpen) {
+                       jfloat sharpen, jfloat neural) {
     if (!argb || w <= 0 || h <= 0 || env->GetArrayLength(argb) < w * h) return nullptr;
     afg::ImageRGBA8 img(w, h);
     std::vector<jint> px(size_t(w) * h);
@@ -61,7 +61,7 @@ jintArray nPostPreview(JNIEnv* env, jclass, jintArray argb, jint w, jint h, jint
         img.px[4 * i + 3] = 255;
     }
     aero::Options o;
-    o.look = look, o.upscaler = upscaler, o.look_strength = strength, o.sharpen = sharpen;
+    o.look = look, o.upscaler = upscaler, o.look_strength = strength, o.sharpen = sharpen, o.neural = neural;
     const afg::ImageRGBA8 out = afg::post_process(img, w, h, aero::post_for(o));
     for (size_t i = 0; i < px.size(); ++i)
         px[i] = jint(0xFF000000u | uint32_t(out.px[4 * i]) << 16 | uint32_t(out.px[4 * i + 1]) << 8 | out.px[4 * i + 2]);
@@ -71,7 +71,7 @@ jintArray nPostPreview(JNIEnv* env, jclass, jintArray argb, jint w, jint h, jint
 }
 
 void nSetOptions(JNIEnv*, jclass, jlong h, jboolean enabled, jboolean tint, jfloat hz, jint antiGhost, jint quality,
-                 jint upscaler, jint look, jfloat strength, jfloat sharpen) {
+                 jint upscaler, jint look, jfloat strength, jfloat sharpen, jfloat neural) {
     if (!h) return;
     aero::Options o;
     o.enabled = enabled;
@@ -83,6 +83,7 @@ void nSetOptions(JNIEnv*, jclass, jlong h, jboolean enabled, jboolean tint, jflo
     o.look = look;
     o.look_strength = strength;
     o.sharpen = sharpen;
+    o.neural = neural;
     P(h)->set_options(o);
 }
 
@@ -118,8 +119,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeCreate", "(II)J", reinterpret_cast<void*>(nCreate)},
         {"nativeInputSurface", "(J)Landroid/view/Surface;", reinterpret_cast<void*>(nInputSurface)},
         {"nativeSetOutput", "(JLandroid/view/Surface;)Z", reinterpret_cast<void*>(nSetOutput)},
-        {"nativePostPreview", "([IIIIIFF)[I", reinterpret_cast<void*>(nPostPreview)},
-        {"nativeSetOptions", "(JZZFIIIIFF)V", reinterpret_cast<void*>(nSetOptions)},
+        {"nativePostPreview", "([IIIIIFFF)[I", reinterpret_cast<void*>(nPostPreview)},
+        {"nativeSetOptions", "(JZZFIIIIFFF)V", reinterpret_cast<void*>(nSetOptions)},
         {"nativeStats", "(J)Ljava/lang/String;", reinterpret_cast<void*>(nStats)},
         {"nativeMetrics", "(J)[F", reinterpret_cast<void*>(nMetrics)},
         {"nativeDestroy", "(J)V", reinterpret_cast<void*>(nDestroy)},

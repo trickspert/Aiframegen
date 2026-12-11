@@ -1,0 +1,43 @@
+#version 450
+// Neural Look: one output value of a 3x3 (padding 1, stride 1/2) or 1x1 convolution
+// per thread, CHW layout, PyTorch weight layout [cout][cin][k][k].
+// addOff >= 0 (fuse layer): input = max(in + nl[addOff + c], 0) (local + global path).
+// history > 0: blend with the value already stored (temporally stable grid).
+#extension GL_GOOGLE_include_directive : require
+#include "nl_common.glsl"
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(push_constant) uniform PC {
+    int inOff, outOff, wOff, bOff;
+    int cin, cout, iw, ih, ow, oh;
+    int stride, relu, k, addOff;
+    float history;
+} pc;
+void main() {
+    ivec3 g = ivec3(gl_GlobalInvocationID);
+    if (g.x >= pc.ow || g.y >= pc.oh || g.z >= pc.cout) return;
+    int o = g.z;
+    float a = nl[pc.bOff + o];
+    if (pc.k == 3) {
+        for (int c = 0; c < pc.cin; ++c)
+            for (int ky = 0; ky < 3; ++ky) {
+                int yy = g.y * pc.stride + ky - 1;
+                if (yy < 0 || yy >= pc.ih) continue;
+                for (int kx = 0; kx < 3; ++kx) {
+                    int xx = g.x * pc.stride + kx - 1;
+                    if (xx < 0 || xx >= pc.iw) continue;
+                    a += nl[pc.wOff + ((o * pc.cin + c) * 3 + ky) * 3 + kx] * nl[pc.inOff + (c * pc.ih + yy) * pc.iw + xx];
+                }
+            }
+    } else {
+        int cells = pc.iw * pc.ih, i = g.y * pc.iw + g.x;
+        for (int c = 0; c < pc.cin; ++c) {
+            float v = nl[pc.inOff + c * cells + i];
+            if (pc.addOff >= 0) v = max(v + nl[pc.addOff + c], 0.0);
+            a += nl[pc.wOff + o * pc.cin + c] * v;
+        }
+    }
+    if (pc.relu != 0) a = max(a, 0.0);
+    int idx = pc.outOff + (o * pc.oh + g.y) * pc.ow + g.x;
+    if (pc.history > 0.0) a = mix(a, nl[idx], pc.history);
+    nl[idx] = a;
+}

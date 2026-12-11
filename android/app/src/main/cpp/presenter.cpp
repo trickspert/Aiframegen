@@ -195,6 +195,7 @@ afg::PostParams post_for(const Options& o) {
     const float k = std::clamp(o.look_strength, 0.f, 1.5f);
     p.clarity *= k, p.hdr *= k, p.contrast *= k, p.vibrance *= k, p.warmth *= k, p.bloom *= k, p.vignette *= k;
     if (o.sharpen >= 0.f) p.sharpen = std::clamp(o.sharpen, 0.f, 1.f);
+    if (o.neural > 0.f) p.neural = std::clamp(o.neural, 0.f, 1.f);
     return p;
 }
 
@@ -747,8 +748,8 @@ std::string Presenter::stats() const {
         o = opt_;
     }
     char mode[96];
-    std::snprintf(mode, sizeof mode, "\npasses %s%s%s", kPasses[std::clamp(o.quality, 0, 4)], o.upscaler ? " | Aero SR" : "",
-                  kLooks[std::clamp(o.look, 0, 4)]);
+    std::snprintf(mode, sizeof mode, "\npasses %s%s%s%s", kPasses[std::clamp(o.quality, 0, 4)], o.upscaler ? " | Aero SR" : "",
+                  kLooks[std::clamp(o.look, 0, 4)], o.neural > 0.f ? " | AI realism" : "");
     return std::string(buf) + mode;
 }
 

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "afg/neural_look.hpp"
+
 namespace afg {
 
 PostParams look_preset(int look, bool aero_sr) {
@@ -23,6 +25,9 @@ PostParams look_preset(int look, bool aero_sr) {
         case 4:  // Photoreal: local tone mapping + contact-shadow depth + highlight shine, gentle grade
             p.clarity = 0.2f, p.hdr = 0.4f, p.shadows = 0.5f, p.shine = 0.35f, p.contrast = 0.12f, p.vibrance = 0.2f,
             p.warmth = 0.15f, p.bloom = 0.1f, p.vignette = 0.08f, p.sharpen = std::max(p.sharpen, 0.3f);
+            break;
+        case 5:  // Neural: the learned photoreal transform, plus a little shadow depth
+            p.neural = 1.f, p.shadows = 0.2f, p.sharpen = std::max(p.sharpen, 0.25f);
             break;
         default: break;
     }
@@ -119,6 +124,12 @@ ImageRGBA8 post_process(const ImageRGBA8& src, int dw, int dh, const PostParams&
     const bool grid = p.needs_grid();
     PostGrid g;
     if (grid) g = post_grid(src, p);
+    nl::Grid ng;
+    if (p.neural > 0.f) {
+        int lw, lh;
+        const auto lo = nl::low_res(src, lw, lh);
+        ng = nl::predict_grid(nl::weights(), lo, lw, lh);
+    }
     const float kx = float(src.w) / float(dw), ky = float(src.h) / float(dh);
     for (int y = 0; y < dh; ++y)
         for (int x = 0; x < dw; ++x) {
@@ -132,6 +143,12 @@ ImageRGBA8 post_process(const ImageRGBA8& src, int dw, int dh, const PostParams&
                     return std::clamp(cc + p.sharpen * (4.f * cc - a - b - d - f) * 0.25f, mn, mx);
                 };
                 c = {sh(c.r, n.r, s.r, e.r, w.r), sh(c.g, n.g, s.g, e.g, w.g), sh(c.b, n.b, s.b, e.b, w.b)};
+            }
+            if (p.neural > 0.f) {
+                const float in[3] = {c.r, c.g, c.b};
+                float o[3];
+                nl::apply(nl::weights(), ng, (float(x) + 0.5f) / float(dw), (float(y) + 0.5f) / float(dh), in, o);
+                c = {c.r + (o[0] - c.r) * p.neural, c.g + (o[1] - c.g) * p.neural, c.b + (o[2] - c.b) * p.neural};
             }
             float G[4] = {0, 0, 0, 0.5f};
             if (grid) {

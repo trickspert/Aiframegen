@@ -159,3 +159,38 @@ with -DAFG_NO_AI for now (fxc would unroll the MLP loops at first-run compile).
 Not yet measured: cost on Adreno (2.1k MACs per uncertain pixel), and quality on real game
 footage. The model never saw real games; it can only re-weight real samples, which bounds the
 damage, but it is labelled as experimental in the docs.
+
+## 4e. Aero Neural Look (0.7.0): learned photoreal enhancement
+
+Research (Dec 2026):
+* NVIDIA describes DLSS 5 as a neural final pass that uses the frame's colour and the
+  engine's motion vectors to add photoreal lighting and materials (subsurface scattering,
+  light through foliage and hair, deeper contact shadows), deterministic and temporally
+  stable, with intensity / colour grading / masking controls. It needs engine data and an
+  RTX 50 GPU; an overlay sees only the final picture.
+* REGEN (arXiv 2508.17061) and HyPER-GAN (arXiv 2603.10604): real-time photorealism
+  enhancement for games by unpaired image-to-image translation, distilled into small
+  generators; desktop GPUs.
+* Mobile neural graphics today (Arm Neural Super Sampling, Samsung Neural Frame Fusion /
+  ENSS) are upscaling and frame generation, not relighting.
+* HDRNet (Gharbi et al. 2017): a CNN on a low-res copy predicts a bilateral grid of local
+  affine colour transforms, sliced at full resolution; 1080p in 14 ms on a 2017 phone.
+
+Design: HDRNet-style generator trained adversarially (unpaired) against real photos.
+Low-res 256x128 input, 4 strided convs to 16x8x64, local path (2 convs) + global path
+(2 strided convs, mean, 2 FC), fused to a 16x8x8 grid of 3x4 affine transforms; per-pixel
+guide = 3-8-1 MLP with sigmoid; trilinear slice; affine apply. 186,841 weights. Because the
+output is a locally affine function of the input, the game's geometry and detail are kept
+by construction (it re-lights and re-grades; it cannot invent detail). Grid blended over
+time on device (history 0.8).
+
+Training (tools/neural_look/train.py, PyTorch CPU): generator vs spectrally normalised
+PatchGAN, LSGAN, + luma-gradient structure loss, low-pass colour anchor and grid total
+variation. Data: 3,069 3D-world game screenshots (badigadiii/game_screenshots_11k, caption
+filtered) + GTA V frames (roujin/GTA5subset, MIT; label maps filtered out) vs 848 sunny,
+contrasty Google Street View photos (charlottev/google-streetview-images-by-country, MIT tag),
+selected by saturation/contrast after a first run on all 2,499 photos learned an overcast,
+grey look.
+
+Parity: C++ reference vs PyTorch 100.5 dB (max 1/255); GPU (nl_input/nl_conv/nl_fc +
+slice in post.comp) vs C++ max 1/255 (test_vk gpu_post_matches_cpu, looks 5).

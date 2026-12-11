@@ -38,6 +38,7 @@ struct Options {
     int look = 0;            // 0 off, 1 natural, 2 vivid, 3 cinematic, 4 photoreal
     float look_strength = 1.f;  // scales every look effect (0..1.5)
     float sharpen = -1.f;       // <0: preset value, else 0..1
+    float neural = 0.f;         // Aero Neural Look (learned photoreal) strength 0..1
 };
 
 // Engine parameters and post-pass settings for a set of options.

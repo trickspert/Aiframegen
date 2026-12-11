@@ -1,0 +1,23 @@
+#version 450
+// Neural Look: adaptive average pool of the source frame to the low-res input (CHW).
+#extension GL_GOOGLE_include_directive : require
+#include "post_common.glsl"
+#include "nl_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC {
+    int W, H, srcLayer, lw, lh, outOff;
+} pc;
+void main() {
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    if (o.x >= pc.lw || o.y >= pc.lh) return;
+    int y0 = (o.y * pc.H) / pc.lh, y1 = ((o.y + 1) * pc.H + pc.lh - 1) / pc.lh;
+    int x0 = (o.x * pc.W) / pc.lw, x1 = ((o.x + 1) * pc.W + pc.lw - 1) / pc.lw;
+    vec3 s = vec3(0.0);
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) s += post_fetch(pc.srcLayer, pc.W, pc.H, x, y);
+    s /= float((y1 - y0) * (x1 - x0));
+    int plane = pc.lw * pc.lh;
+    nl[pc.outOff + o.y * pc.lw + o.x] = s.r;
+    nl[pc.outOff + plane + o.y * pc.lw + o.x] = s.g;
+    nl[pc.outOff + 2 * plane + o.y * pc.lw + o.x] = s.b;
+}

@@ -141,7 +141,7 @@ TEST(gpu_post_matches_cpu) {
         int dw, dh;
         int layer;
     } cases[] = {{0, false, 200, 120, 1}, {0, true, 300, 180, 1}, {1, false, 200, 120, -1}, {2, true, 333, 201, 2},
-                 {3, true, 300, 180, -1}, {4, true, 400, 240, 1}};
+                 {3, true, 300, 180, -1}, {4, true, 400, 240, 1}, {5, false, 200, 120, 1}, {5, true, 300, 180, -1}};
     for (const Case& c : cases) {
         const PostParams pp = look_preset(c.look, c.sr);
         const ImageRGBA8& src = c.layer < 0 ? gen : (c.layer == 1 ? A : B);
@@ -151,8 +151,9 @@ TEST(gpu_post_matches_cpu) {
         int maxd = 0;
         for (size_t i = 0; i < cpu.px.size(); ++i) maxd = std::max(maxd, std::abs(int(cpu.px[i]) - int(gpu.px[i])));
         const double db = psnr(gpu, cpu);
-        std::printf("  look %d sr %d %dx%d from %s: gpu-vs-cpu %.2f dB, max diff %d\n", c.look, c.sr ? 1 : 0, c.dw, c.dh,
-                    c.layer < 0 ? "generated" : "ring", db, maxd);
+        std::printf("  look %d sr %d %dx%d from %s: gpu-vs-cpu %.2f dB, max diff %d (changed %.2f dB from source)\n", c.look,
+                    c.sr ? 1 : 0, c.dw, c.dh, c.layer < 0 ? "generated" : "ring", db, maxd,
+                    c.dw == src.w ? psnr(cpu, src) : 0.0);
         CHECK(db > 50.0);
         CHECK(maxd <= 2);
     }

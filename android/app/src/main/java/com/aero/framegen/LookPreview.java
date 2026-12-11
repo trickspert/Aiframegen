@@ -50,14 +50,14 @@ final class LookPreview extends View {
     }
 
     /** Re-process with new settings (off the UI thread). */
-    void update(int look, float strength, float sharpen) {
+    void update(int look, float strength, float sharpen, float neural) {
         final int gen = ++generation;
         worker.execute(() -> {
             int[] px = new int[W * H];
             original.getPixels(px, 0, W, 0, 0, W, H);
             int[] out = null;
             try {
-                out = NativeBridge.nativePostPreview(px, W, H, look, 0, strength, sharpen);
+                out = NativeBridge.nativePostPreview(px, W, H, look, 0, strength, sharpen, neural);
             } catch (UnsatisfiedLinkError e) {
                 // library not loaded yet: show the original on both sides
             }

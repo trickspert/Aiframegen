@@ -106,7 +106,10 @@ private:
     VkDescriptorSet set0_ = VK_NULL_HANDLE, uploadSet_ = VK_NULL_HANDLE;
     Pipe ingest_, down_, search_, median_, synth_, tproj_, postReduce_, post_p_;
     Image final_;
-    Buffer post_, probe_;
+    Buffer post_, probe_, nl_;
+    Pipe nlInput_, nlConv_, nlFc_;
+    int nlScratch_ = 0, nlTotal_ = 0, nlGridOff_ = 0, nlGw_ = 1, nlGh_ = 1;
+    void cmd_neural(VkCommandBuffer cb, int srcLayer, float history);
     int finalW_ = 0, finalH_ = 0, postGw_ = 0, postGh_ = 0;
     void write_post_descriptors(Context& ctx);
     bool uploadReady_ = false;

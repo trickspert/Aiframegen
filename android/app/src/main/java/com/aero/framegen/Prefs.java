@@ -23,6 +23,7 @@ final class Prefs {
     static final String LOOK = "look";              // 0 off, 1 natural, 2 vivid, 3 cinematic, 4 hyper-real
     static final String LOOK_STRENGTH = "look_strength";  // percent, 0..150
     static final String SHARPEN = "sharpen";        // -1 auto (preset), else percent 0..100
+    static final String NEURAL = "neural";          // AI realism (Neural Look) strength, percent 0..100
 
     static final float[] CAPTURE_SCALE = {0.5f, 0.67f, 1.0f};
     static final String[] QUALITY_NAMES = {"Performance (50% capture)", "Balanced (67% capture)", "Quality (100% capture)"};
@@ -49,7 +50,8 @@ final class Prefs {
     static int look(Context c) { return get(c).getInt(LOOK, 0); }
     static int lookStrength(Context c) { return get(c).getInt(LOOK_STRENGTH, 100); }
     static int sharpen(Context c) { return get(c).getInt(SHARPEN, -1); }
+    static int neural(Context c) { return get(c).getInt(NEURAL, 0); }
     static float sharpenValue(Context c) { int s = sharpen(c); return s < 0 ? -1f : s / 100f; }
     /** Hyper Realistic = every quality pass + Aero SR + the Hyper-real look. */
-    static boolean hyperRealistic(Context c) { return passes(c) == 4 && upscaler(c) == 1 && look(c) == 4; }
+    static boolean hyperRealistic(Context c) { return passes(c) == 4 && upscaler(c) == 1 && look(c) == 4 && neural(c) > 0; }
 }

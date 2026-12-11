@@ -19,10 +19,11 @@ final class NativeBridge {
     /** See jni_bridge.cpp nMetrics for the layout. */
     static native float[] nativeMetrics(long handle);
     static native void nativeSetOptions(long handle, boolean enabled, boolean debugTint, float refreshHz, int antiGhost,
-            int passes, int upscaler, int look, float lookStrength, float sharpen);
+            int passes, int upscaler, int look, float lookStrength, float sharpen, float neural);
 
     /** CPU reference of the look/upscale passes on an ARGB image (for the in-app before/after preview). */
-    static native int[] nativePostPreview(int[] argb, int w, int h, int look, int upscaler, float strength, float sharpen);
+    static native int[] nativePostPreview(int[] argb, int w, int h, int look, int upscaler, float strength, float sharpen,
+            float neural);
     static native String nativeStats(long handle);
     static native void nativeDestroy(long handle);
     static native String nativeLastError();
