@@ -46,12 +46,14 @@ namespace {
 using namespace afgw;
 
 constexpr UINT WM_SELFTEST_DONE = WM_APP + 1;
-constexpr int kW = 460, kH = 742;  // client size in DIPs
+constexpr int kW = 920, kH = 742;  // client size in DIPs: left column = run, right column = Hyper Realistic
 
-// Palette (matches the Android app).
-const Color BG(255, 11, 13, 18), CARD(255, 21, 25, 35), CARD2(255, 28, 33, 46), LINE(255, 40, 46, 62),
-    TXT(255, 236, 240, 247), DIM(255, 135, 145, 165), CYAN(255, 61, 214, 245), VIOLET(255, 139, 92, 246),
+// Deep-space palette (matches the Android app): near-black blue, glass panels, cyan / violet light.
+const Color BG(255, 4, 5, 10), CARD(200, 17, 21, 38), CARD2(220, 28, 33, 54), LINE(255, 52, 59, 79),
+    TXT(255, 238, 242, 250), DIM(255, 140, 149, 171), CYAN(255, 103, 232, 249), VIOLET(255, 167, 139, 250),
     GREEN(255, 52, 211, 153), AMBER(255, 251, 191, 36), RED(255, 248, 113, 113);
+constexpr float kRX = 470;  // right column x
+const float kNeuralLevels[4] = {0.f, 0.5f, 0.8f, 1.f};
 
 struct App {
     HWND hwnd = nullptr;
@@ -69,7 +71,10 @@ struct App {
 } app;
 
 // Clickable regions, in DIPs.
-enum Hit { H_NONE = -1, H_POWER, H_GAME, H_Q0, H_Q1, H_Q2, H_AG0, H_AG1, H_HUD, H_TINT, H_TEST, H_PAUSE, H_COUNT };
+enum Hit {
+    H_NONE = -1, H_POWER, H_GAME, H_Q0, H_Q1, H_Q2, H_AG0, H_AG1, H_HUD, H_TINT, H_TEST, H_PAUSE,
+    H_HYPER, H_P0, H_P1, H_P2, H_P3, H_U0, H_U1, H_L0, H_L1, H_L2, H_L3, H_L4, H_N0, H_N1, H_N2, H_N3, H_XL, H_COUNT
+};
 RectF hit_rect(int h) {
     switch (h) {
         case H_POWER: return {160, 96, 140, 140};
@@ -80,6 +85,12 @@ RectF hit_rect(int h) {
         case H_HUD: return {24, 660, 200, 30};
         case H_TINT: return {236, 660, 200, 30};
         case H_TEST: return {24, 700, 150, 30};
+        case H_HYPER: return {kRX, 96, 426, 64};
+        case H_P0: case H_P1: case H_P2: case H_P3: return {kRX + 426.f / 4 * float(h - H_P0), 200, 426.f / 4, 40};
+        case H_U0: case H_U1: return {kRX + 213.f * float(h - H_U0), 272, 213, 40};
+        case H_L0: case H_L1: case H_L2: case H_L3: case H_L4: return {kRX + 426.f / 5 * float(h - H_L0), 344, 426.f / 5, 40};
+        case H_N0: case H_N1: case H_N2: case H_N3: return {kRX + 426.f / 4 * float(h - H_N0), 416, 426.f / 4, 40};
+        case H_XL: return {kRX, 468, 300, 30};
         default: return {0, 0, 0, 0};
     }
 }
@@ -91,12 +102,28 @@ void load_settings() {
     app.opt.anti_ghost = GetPrivateProfileIntW(L"aero", L"anti_ghost", 0, f.c_str()) != 0;
     app.opt.hud = GetPrivateProfileIntW(L"aero", L"hud", 1, f.c_str()) != 0;
     app.opt.tint = false;  // debug option: never persisted
+    app.opt.passes = std::clamp(int(GetPrivateProfileIntW(L"aero", L"passes", 1, f.c_str())), 0, 3);
+    app.opt.upscaler = std::clamp(int(GetPrivateProfileIntW(L"aero", L"upscaler", 0, f.c_str())), 0, 1);
+    app.opt.look = std::clamp(int(GetPrivateProfileIntW(L"aero", L"look", 0, f.c_str())), 0, 4);
+    app.opt.neural = kNeuralLevels[std::clamp(int(GetPrivateProfileIntW(L"aero", L"neural", 0, f.c_str())), 0, 3)];
+    app.opt.neural_xl = GetPrivateProfileIntW(L"aero", L"neural_xl", 1, f.c_str()) != 0;
 }
+int neural_index() {
+    for (int i = 3; i >= 0; --i)
+        if (app.opt.neural >= kNeuralLevels[i] - 1e-3f) return i;
+    return 0;
+}
+bool hyper_on() { return app.opt.passes == 3 && app.opt.upscaler == 1 && app.opt.look == 4 && app.opt.neural > 0.f; }
 void save_settings() {
     const std::wstring f = ini();
     WritePrivateProfileStringW(L"aero", L"quality", std::to_wstring(app.opt.quality).c_str(), f.c_str());
     WritePrivateProfileStringW(L"aero", L"anti_ghost", app.opt.anti_ghost ? L"1" : L"0", f.c_str());
     WritePrivateProfileStringW(L"aero", L"hud", app.opt.hud ? L"1" : L"0", f.c_str());
+    WritePrivateProfileStringW(L"aero", L"passes", std::to_wstring(app.opt.passes).c_str(), f.c_str());
+    WritePrivateProfileStringW(L"aero", L"upscaler", std::to_wstring(app.opt.upscaler).c_str(), f.c_str());
+    WritePrivateProfileStringW(L"aero", L"look", std::to_wstring(app.opt.look).c_str(), f.c_str());
+    WritePrivateProfileStringW(L"aero", L"neural", std::to_wstring(neural_index()).c_str(), f.c_str());
+    WritePrivateProfileStringW(L"aero", L"neural_xl", app.opt.neural_xl ? L"1" : L"0", f.c_str());
 }
 void push_options() {
     save_settings();
@@ -244,6 +271,32 @@ void paint(HDC hdc) {
     g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
     g.Clear(BG);
     g.ScaleTransform(app.k, app.k);
+    {  // space: two soft nebulae and a twinkling starfield (deterministic positions)
+        for (int i = 0; i < 2; ++i) {
+            GraphicsPath ep;
+            const RectF e = i == 0 ? RectF(560, -220, 560, 460) : RectF(-200, 420, 520, 420);
+            ep.AddEllipse(e);
+            PathGradientBrush pg(&ep);
+            pg.SetCenterColor(i == 0 ? Color(48, 70, 40, 150) : Color(36, 20, 90, 120));
+            Color edge(0, 0, 0, 0);
+            int n = 1;
+            pg.SetSurroundColors(&edge, &n);
+            g.FillPath(&pg, &ep);
+        }
+        uint32_t r = 7;
+        for (int i = 0; i < 140; ++i) {
+            r = r * 1664525u + 1013904223u;
+            const float x = float(r % 9200) / 10.f;
+            r = r * 1664525u + 1013904223u;
+            const float y = float(r % 7420) / 10.f;
+            r = r * 1664525u + 1013904223u;
+            const float z = 0.25f + float(r % 75) / 100.f;
+            const float tw = 0.55f + 0.45f * std::sin(app.phase * 0.05f * (0.6f + z) + float(i));
+            SolidBrush sb(Color(BYTE(255 * z * tw), 255, 255, 255));
+            const float d = 0.6f + 1.4f * z;
+            g.FillEllipse(&sb, x, y, d, d);
+        }
+    }
     const Snapshot s = app.sess.snapshot();
     const bool running = s.running;
     const bool paused = running && !app.sess.options().enabled;
@@ -356,6 +409,43 @@ void paint(HDC hdc) {
     text(g, L"ANTI-GHOSTING", RectF(24, 582, 200, 18), 11, DIM, FontStyleBold);
     static const wchar_t* ag[2] = {L"Normal", L"Strong"};
     segmented(g, H_AG0, 2, app.opt.anti_ghost ? 1 : 0, ag);
+    // ---- right column: Hyper Realistic
+    {
+        const RectF r = hit_rect(H_HYPER);
+        SolidBrush cb(app.hover == H_HYPER ? CARD2 : CARD);
+        fill_round(g, r, 16, cb);
+        Pen edge(Color(110, 167, 139, 250), 1.f);
+        GraphicsPath ep;
+        round_rect(ep, r, 16);
+        g.DrawPath(&edge, &ep);
+        text(g, L"HYPER REALISTIC", RectF(r.X + 18, r.Y + 10, 300, 22), 15, CYAN, FontStyleBold);
+        text(g, L"Hyper passes + Aero SR + Photoreal + AI realism", RectF(r.X + 18, r.Y + 34, 330, 18), 12, DIM);
+        const bool on = hyper_on();
+        RectF sw(r.X + r.Width - 64, r.Y + 20, 46, 24);
+        SolidBrush track(on ? CYAN : LINE);
+        fill_round(g, sw, 12, track);
+        SolidBrush knob(on ? Color(255, 8, 10, 16) : DIM);
+        g.FillEllipse(&knob, on ? sw.X + 25 : sw.X + 3, sw.Y + 3, 18.f, 18.f);
+    }
+    text(g, L"FRAME GENERATION PASSES", RectF(kRX, 178, 300, 18), 11, DIM, FontStyleBold);
+    static const wchar_t* ps[4] = {L"Fast", L"Balanced", L"Quality", L"Hyper"};
+    segmented(g, H_P0, 4, app.opt.passes, ps);
+    text(g, L"UPSCALING", RectF(kRX, 250, 300, 18), 11, DIM, FontStyleBold);
+    static const wchar_t* us[2] = {L"Stretch", L"Aero SR"};
+    segmented(g, H_U0, 2, app.opt.upscaler, us);
+    text(g, L"LOOK", RectF(kRX, 322, 300, 18), 11, DIM, FontStyleBold);
+    static const wchar_t* ls[5] = {L"Off", L"Natural", L"Vivid", L"Cinema", L"Photo"};
+    segmented(g, H_L0, 5, app.opt.look, ls);
+    text(g, L"AI REALISM (NEURAL NETWORK)", RectF(kRX, 394, 300, 18), 11, DIM, FontStyleBold);
+    static const wchar_t* ns[4] = {L"Off", L"50%", L"80%", L"100%"};
+    segmented(g, H_N0, 4, neural_index(), ns);
+    toggle(g, H_XL, L"XL network (746k, for PCs)", app.opt.neural_xl);
+    text(g,
+         L"AI realism re-lights each frame toward real photos with a network trained on\n"
+         L"game frames vs. street photos. It keeps the game's detail and colours; it is\n"
+         L"not DLSS 5. Aero SR and looks also apply when the game already runs at your\n"
+         L"refresh rate. AI frame-gen mode is phone-only for now.",
+         RectF(kRX, 512, 426, 90), 11, DIM, FontStyleRegular, StringAlignmentNear, StringAlignmentNear);
     toggle(g, H_HUD, L"Stats on game", app.opt.hud);
     toggle(g, H_TINT, L"Tint generated frames", app.opt.tint);
     {
@@ -397,6 +487,17 @@ void on_click(int h) {
         case H_HUD: app.opt.hud = !app.opt.hud, push_options(); break;
         case H_TINT: app.opt.tint = !app.opt.tint, push_options(); break;
         case H_TEST: run_selftest_async(); break;
+        case H_HYPER: {
+            const bool on = !hyper_on();
+            app.opt.passes = on ? 3 : 1, app.opt.upscaler = on ? 1 : 0, app.opt.look = on ? 4 : 0, app.opt.neural = on ? 0.8f : 0.f;
+            push_options();
+            break;
+        }
+        case H_P0: case H_P1: case H_P2: case H_P3: app.opt.passes = h - H_P0, push_options(); break;
+        case H_U0: case H_U1: app.opt.upscaler = h - H_U0, push_options(); break;
+        case H_L0: case H_L1: case H_L2: case H_L3: case H_L4: app.opt.look = h - H_L0, push_options(); break;
+        case H_N0: case H_N1: case H_N2: case H_N3: app.opt.neural = kNeuralLevels[h - H_N0], push_options(); break;
+        case H_XL: app.opt.neural_xl = !app.opt.neural_xl, push_options(); break;
         default: break;
     }
     InvalidateRect(app.hwnd, nullptr, FALSE);

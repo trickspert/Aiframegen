@@ -10,6 +10,7 @@
 #include "d3d_engine.hpp"
 #include "platform.hpp"
 #include "scene.hpp"
+#include "session.hpp"
 
 namespace afgw {
 
@@ -89,6 +90,62 @@ bool duplicate_check(Log& log, GpuDevice& g) {
     return pass;
 }
 
+// Post passes (Aero SR + look) and AI realism (phone and XL networks) vs the CPU reference.
+bool post_check(Log& log, GpuDevice& g, const char* name, int look, bool sr, float neural, const afg::nl::Model* model) {
+    afg::test::Scene s;
+    s.w = 320, s.h = 180;
+    const auto A = afg::test::render(s, 0.f);
+    D3DEngine eng;
+    std::string err;
+    if (!eng.init(g.dev.Get(), g.ctx.Get(), s.w, s.h, afg::Params{}, app_data_dir() + L"\\shaders", &err)) {
+        log("  FAIL %-22s engine init: %s", name, err.c_str());
+        return false;
+    }
+    if (model && !eng.load_neural(*model)) {
+        log("  FAIL %-22s load network", name);
+        return false;
+    }
+    afg::PostParams p = afg::look_preset(look, sr);
+    p.neural = neural;
+    p.neural_model = model;
+    const int dw = sr ? 480 : s.w, dh = sr ? 270 : s.h;
+    eng.upload(1, A);
+    eng.ensure_final(dw, dh);
+    eng.post(1, p, 0.f);
+    afg::ImageRGBA8 gpu;
+    const bool ok = eng.download_final(gpu);
+    eng.destroy();
+    if (!ok) return log("  FAIL %-22s readback", name), false;
+    const afg::ImageRGBA8 cpu = afg::post_process(A, dw, dh, p);
+    int maxd = 0;
+    for (size_t i = 0; i < cpu.px.size(); ++i) maxd = std::max(maxd, std::abs(int(cpu.px[i]) - int(gpu.px[i])));
+    const bool pass = maxd <= 3;
+    log("  %s %-22s gpu-vs-cpu %5.1f dB, max diff %d", pass ? "ok  " : "FAIL", name, afg::psnr(gpu, cpu), maxd);
+    return pass;
+}
+
+void bench_post(Log& log, GpuDevice& g, const char* name, float neural, const afg::nl::Model* model) {
+    afg::test::Scene s;
+    s.w = 960, s.h = 540;
+    const auto A = afg::test::render(s, 0.f);
+    D3DEngine eng;
+    std::string err;
+    if (!eng.init(g.dev.Get(), g.ctx.Get(), s.w, s.h, afg::Params{}, app_data_dir() + L"\\shaders", &err)) return;
+    if (model) eng.load_neural(*model);
+    afg::PostParams p = afg::look_preset(4, true);
+    p.neural = neural;
+    eng.upload(0, A);
+    eng.ensure_final(1920, 1080);
+    eng.post(0, p, 0.f);
+    finish(g.dev.Get(), g.ctx.Get());
+    const int n = g.warp ? 2 : 20;
+    const int64_t t0 = now_ns();
+    for (int i = 0; i < n; ++i) eng.post(0, p, 0.8f);
+    finish(g.dev.Get(), g.ctx.Get());
+    log("  bench %-30s %6.2f ms per frame (960x540 -> 1920x1080)", name, double(now_ns() - t0) * 1e-6 / n);
+    eng.destroy();
+}
+
 void bench(Log& log, GpuDevice& g, int w, int h) {
     afg::test::Scene s;
     s.w = w, s.h = h, s.fg_size = float(h) * 0.3f, s.fg_x0 = float(w) * 0.3f, s.fg_y0 = float(h) * 0.3f;
@@ -136,9 +193,15 @@ bool run_device(Log& log, bool warp) {
     odd.w = 301, odd.h = 173;
     ok &= parity(log, g, "odd size t=0.25", odd, 0.25f, 40.0);
     ok &= duplicate_check(log, g);
+    ok &= post_check(log, g, "Aero SR + Photoreal", 4, true, 0.f, nullptr);
+    ok &= post_check(log, g, "AI realism (phone)", 0, false, 1.f, &afg::nl::phone_model());
+    if (const afg::nl::Model* xl = xl_model()) ok &= post_check(log, g, "AI realism XL", 4, true, 0.8f, xl);
+    else log("  FAIL AI realism XL: network resource missing from the exe"), ok = false;
     if (warp) {
         bench(log, g, 640, 360);
     } else {
+        bench_post(log, g, "SR+Photoreal+AI realism", 0.8f, &afg::nl::phone_model());
+        if (const afg::nl::Model* xl = xl_model()) bench_post(log, g, "SR+Photoreal+AI realism XL", 0.8f, xl);
         bench(log, g, 640, 360);
         bench(log, g, 960, 540);
         bench(log, g, 1280, 720);

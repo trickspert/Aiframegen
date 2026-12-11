@@ -16,7 +16,9 @@
 #include <vector>
 
 #include "afg/framegen.hpp"
+#include "afg/neural_look.hpp"
 #include "afg/params.hpp"
+#include "afg/post.hpp"
 
 namespace afgw {
 
@@ -58,6 +60,19 @@ public:
     void set_occlusion(float lo, float hi) { p_.occ_lo = lo, p_.occ_hi = hi; }
     void set_params(const afg::Params& p) { p_ = p; }
 
+    // ---- Post passes (Aero SR, looks, AI realism), same as vkx::FrameGenEngine ----
+    // Output size of the post passes (screen size with Aero SR, engine size otherwise).
+    bool ensure_final(int w, int h);
+    // Swap the AI realism network (phone or XL size). The model must outlive the engine.
+    bool load_neural(const afg::nl::Model& m);
+    // From ring layer srcLayer, or from the generated frame when srcLayer < 0, into final.
+    // history > 0 blends the look / neural grids with the previous frame's (steady look).
+    void post(int srcLayer, const afg::PostParams& p, float history);
+    ID3D11ShaderResourceView* final_srv() const { return finalSrv_.Get(); }
+    int final_width() const { return finalW_; }
+    int final_height() const { return finalH_; }
+    bool download_final(afg::ImageRGBA8& out);
+
     // Synchronous helpers (self-test).
     bool upload(int slot, const afg::ImageRGBA8& img);
     bool download_output(afg::ImageRGBA8& out);
@@ -83,6 +98,18 @@ private:
     ComPtr<ID3D11Buffer> statsStaging_[kPairs];
     bool statsPending_[kPairs] = {};
     Shader ingest_, down_, search_, median_, synth_, tproj_;
+    Shader postReduce_, post_, nlInput_, nlConv_, nlFc_;
+    ComPtr<ID3D11Texture2D> final_;
+    ComPtr<ID3D11ShaderResourceView> finalSrv_;
+    ComPtr<ID3D11UnorderedAccessView> finalUav_;
+    ComPtr<ID3D11Buffer> postBuf_, nl_;
+    ComPtr<ID3D11UnorderedAccessView> postUav_, nlUav_;
+    int finalW_ = 0, finalH_ = 0, postGw_ = 0, postGh_ = 0;
+    const afg::nl::Model* nlModel_ = nullptr;
+    int nlScratch_ = 0, nlTotal_ = 0, nlGridOff_ = 0, nlGw_ = 1, nlGh_ = 1;
+    void bind_post();
+    void dispatch3(const Shader& s, const void* pc, size_t bytes, UINT gx, UINT gy, UINT gz);
+    void neural(int srcLayer, float history);
 
     bool make_shader(const char* name, const char* src, const std::wstring& cache_dir, Shader& out, std::string* err);
     void bind(bool ingest, ID3D11ShaderResourceView* src);

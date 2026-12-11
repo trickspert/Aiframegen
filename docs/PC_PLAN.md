@@ -139,14 +139,14 @@ UI and the in-game HUD. The engine code is shared, so the plan is mostly wiring 
 
 | Step | What | Notes / risks |
 |---|---|---|
-| 1 | **Passes presets** (Fast … Hyper) in the exe | D3D engine already mirrors tproj / quarter-pel / 5x5 synth; needs prevPair tracking in `session.cpp` + UI. |
-| 2 | **Post passes on D3D11**: Aero SR, looks, AI realism | post / nl shaders use UAV slots u6, u7, u9: D3D11.0 allows 8 CS UAVs (u0-u7), so remap to u0/u5/u6 for post passes, or require feature level 11_1 (64 UAVs; Intel Gen9+, AMD GCN+ iGPUs have it). Present pass then blits `final` instead of `out`. |
+| 1 | **Passes presets** (Fast … Hyper) in the exe (**done, 0.2.0**) | D3D engine already mirrors tproj / quarter-pel / 5x5 synth; needs prevPair tracking in `session.cpp` + UI. |
+| 2 | **Post passes on D3D11**: Aero SR, looks, AI realism (**done, 0.2.0**: neural buffer remapped u9 -> u0) | post / nl shaders use UAV slots u6, u7, u9: D3D11.0 allows 8 CS UAVs (u0-u7), so remap to u0/u5/u6 for post passes, or require feature level 11_1 (64 UAVs; Intel Gen9+, AMD GCN+ iGPUs have it). Present pass then blits `final` instead of `out`. |
 | 3 | **AI blend** on D3D | fxc unrolls the MLP loops at first compile (slow). Use `[loop]` hints in the generated HLSL or ship precompiled DXBC built on Windows CI. |
 | 4 | **Space UI + HUD** for Windows | Same starfield / glass look in the GDI+ window; HUD = small layered window with the same pill / panel / dot modes; hotkeys stay (Ctrl+Alt+F/G/H). |
 | 5 | **Windows.Graphics.Capture** backend | Per-window capture (works when the game is partly off-screen, no capture-loop risk at all). |
 | 6 | **Minecraft Java mod** (section 3) | Exact motion from depth + camera; also usable on PojavLauncher. |
 | 7 | **AI realism trained on your games** | Same trainer; a few minutes of your own Roblox / Minecraft recordings improve it most. |
-| 8 | **AI realism XL** (trained, Dec 2026) | 746k-weight model for PCs, `dist/AeroNeuralLook-XL.nlk`; the exe picks phone or XL size from the self-test benchmark once step 2 lands. ~315 M MACs per frame: fine on Intel Iris Xe / Radeon 680M class iGPUs at 60 Hz (estimate, unmeasured). |
+| 8 | **AI realism XL** (trained; embedded in the exe since 0.2.0, user-selectable) | 746k-weight model for PCs, `dist/AeroNeuralLook-XL.nlk`; the exe picks phone or XL size from the self-test benchmark once step 2 lands. ~315 M MACs per frame: fine on Intel Iris Xe / Radeon 680M class iGPUs at 60 Hz (estimate, unmeasured). |
 
 Verification as before: `--selftest` on the target PC (GPU and WARP vs CPU reference, now
 including post / neural parity and a benchmark of each pass at 720p / 1080p), then real games.

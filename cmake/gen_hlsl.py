@@ -9,6 +9,7 @@
 Register layout (both modes; matches windows/src/d3d_engine.cpp):
   t0 ring (Texture2DArray)  t1 src (Texture2D)      b0 PC (constants)
   u1 pyramid  u2 flow  u3 stats  u4 out (RWTexture2D)  u5 ringStore
+  post passes: t8 out (sampled)  u6 final  u7 post grid  u0 (d3d) / u9 (vk) neural look buffer
 Samplers are dropped: the shaders only use Load().
 """
 import re
@@ -33,6 +34,8 @@ def main():
             ind, ty, name, kind, reg = m.groups()
             if name == "src":
                 reg = "1"
+            if mode == "d3d" and kind == "u" and reg == "9":
+                reg = "0"  # Neural Look buffer: D3D11.0 compute has only u0-u7
             if mode == "vk":
                 b, s = VK_BINDING.get(name, (int(reg), 0))
                 ln = f"{ind}[[vk::binding({b}, {s})]] {ty}{name};"

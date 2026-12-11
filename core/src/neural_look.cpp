@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace afg::nl {
 
@@ -35,25 +36,33 @@ Layout make_layout(const Config& c) {
     return L;
 }
 
+bool Model::load_memory(const void* data, size_t bytes) {
+    if (bytes < 36) return false;
+    int32_t h[9];
+    std::memcpy(h, data, 36);
+    if (h[0] != 0x324B4C4E) return false;
+    Config c;
+    for (int i = 0; i < 4; ++i) c.ch[i] = h[1 + i];
+    c.feat = h[5], c.nb = h[6], c.lw = h[7], c.lh = h[8];
+    if (c.feat <= 0 || c.feat > kMaxFeat || c.nb < 2 || c.nb > 32 || c.lw < 32 || c.lh < 16) return false;
+    const Layout l = make_layout(c);
+    if (bytes != 36 + size_t(l.total) * 4) return false;
+    cfg = c;
+    L = l;
+    w.resize(size_t(l.total));
+    std::memcpy(w.data(), static_cast<const char*>(data) + 36, w.size() * 4);
+    return true;
+}
+
 bool Model::load_file(const char* path) {
     FILE* fp = std::fopen(path, "rb");
     if (!fp) return false;
-    int32_t h[9];
-    bool ok = std::fread(h, 4, 9, fp) == 9 && h[0] == 0x324B4C4E;
-    if (ok) {
-        Config c;
-        for (int i = 0; i < 4; ++i) c.ch[i] = h[1 + i];
-        c.feat = h[5], c.nb = h[6], c.lw = h[7], c.lh = h[8];
-        ok = c.feat > 0 && c.feat <= kMaxFeat && c.nb > 1 && c.nb <= 32 && c.lw >= 32 && c.lh >= 16;
-        if (ok) {
-            cfg = c;
-            L = make_layout(c);
-            w.resize(size_t(L.total));
-            ok = std::fread(w.data(), 4, w.size(), fp) == w.size();
-        }
-    }
+    std::vector<char> buf;
+    char tmp[65536];
+    size_t n;
+    while ((n = std::fread(tmp, 1, sizeof tmp, fp)) > 0) buf.insert(buf.end(), tmp, tmp + n);
     std::fclose(fp);
-    return ok;
+    return load_memory(buf.data(), buf.size());
 }
 
 namespace {

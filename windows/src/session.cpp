@@ -89,6 +89,33 @@ int even(int v) { return std::max(16, v & ~1); }
 
 }  // namespace
 
+afg::Params params_for(const Options& o) {
+    afg::Params p = afg::preset_params(std::clamp(o.passes, 0, 3));  // AI blend is not in the D3D shaders yet
+    if (o.anti_ghost) p.occ_lo = 0.03f, p.occ_hi = 0.10f;
+    return p;
+}
+
+afg::PostParams post_for(const Options& o) {
+    afg::PostParams p = afg::look_preset(o.look, o.upscaler == 1);
+    const float k = std::clamp(o.look_strength, 0.f, 1.5f);
+    p.clarity *= k, p.hdr *= k, p.contrast *= k, p.vibrance *= k, p.warmth *= k, p.bloom *= k, p.vignette *= k;
+    p.neural = std::clamp(o.neural, 0.f, 1.f);
+    return p;
+}
+
+// The XL network is embedded in the exe (resource 2, tools/neural_look/neural_look_xl.nlk).
+const afg::nl::Model* xl_model() {
+    static afg::nl::Model m;
+    static const bool ok = [] {
+        HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(2), MAKEINTRESOURCEW(10));  // RT_RCDATA
+        if (!r) return false;
+        HGLOBAL g = LoadResource(nullptr, r);
+        const void* p = g ? LockResource(g) : nullptr;
+        return p && m.load_memory(p, SizeofResource(nullptr, r));
+    }();
+    return ok ? &m : nullptr;
+}
+
 bool Session::start(HWND game, const Options& o) {
     stop();
     target_ = game;
@@ -230,6 +257,9 @@ void Session::run() {
     afg::PacerConfig pcfg;
     afg::Pacer pacer(pcfg);
     int quality = -1, cw = 0, ch = 0;
+    bool loadedXl = false;
+    int lastPair = -1;
+    float postHistory = 0.f;
     const std::wstring cacheDir = app_data_dir() + L"\\shaders";
 
     auto setup = [&](int qual) -> bool {
@@ -238,7 +268,8 @@ void Session::run() {
         const float s = kScale[std::clamp(qual, 0, 2)];
         const int ew = even(int(std::lround(float(cw) * s))), eh = even(int(std::lround(float(ch) * s)));
         set_status(L"compiling shaders (first run only)...");
-        if (!eng.init(dev, ctx, ew, eh, afg::Params{}, cacheDir, &err)) return false;
+        if (!eng.init(dev, ctx, ew, eh, params_for(options()), cacheDir, &err)) return false;
+        loadedXl = false;
         D3D11_TEXTURE2D_DESC td{UINT(cw), UINT(ch), 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
                                 D3D11_BIND_SHADER_RESOURCE, 0, 0};
         crop.Reset(), cropSrv.Reset(), src.Reset(), srcSrv.Reset(), srcUav.Reset();
@@ -251,6 +282,8 @@ void Session::run() {
             return err = "engine input texture", false;
         store.reset();
         pacer.reset();
+        lastPair = -1;
+        postHistory = 0.f;
         quality = qual;
         std::lock_guard<std::mutex> lk(mu_);
         snap_.engine_w = ew, snap_.engine_h = eh;
@@ -298,6 +331,7 @@ void Session::run() {
         pacer.set_margin(std::clamp(int64_t(latencyEma) + 2'000'000, int64_t(2'000'000), int64_t(80'000'000)));
         const uint64_t id = nextId++;
         store.commit(id);
+        if (pend.in.estimate) lastPair = pend.in.pair;
         if (!pacer.on_source_frame(id, pend.pts)) {  // compositor clock jumped: start over
             pacer.reset();
             pacer.on_source_frame(id, pend.pts);
@@ -315,6 +349,14 @@ void Session::run() {
         }
         lastWake = wake;
         const Options o = options();
+        eng.set_params(params_for(o));
+        const afg::PostParams post = post_for(o);
+        const bool usePost = !post.identity();
+        if (post.neural > 0.f && o.neural_xl != loadedXl && !g.warp) {  // swap phone <-> XL network
+            const afg::nl::Model* m = o.neural_xl ? xl_model() : &afg::nl::phone_model();
+            if (m && eng.load_neural(*m)) loadedXl = o.neural_xl;
+            postHistory = 0.f;
+        }
 
         // ---- follow the game window
         RECT gnow;
@@ -415,7 +457,14 @@ void Session::run() {
 
                 pend.in = store.begin();
                 eng.ingest(srcSrv.Get(), pend.in.slot);
-                if (pend.in.estimate) eng.estimate(pend.in.prev_slot, pend.in.slot, pend.in.pair);
+                if (pend.in.estimate) {
+                    int prev = -1;  // temporal predictors: the pair that ends at this pair's first frame
+                    if (lastPair >= 0 && lastPair != pend.in.pair) {
+                        const auto& pp = store.pair(lastPair);
+                        if (pp.valid && pp.slot_b == pend.in.prev_slot) prev = lastPair;
+                    }
+                    eng.estimate(pend.in.prev_slot, pend.in.slot, pend.in.pair, prev);
+                }
                 tIngest.end(ctx);
                 ctx->End(doneQ.Get());
                 ctx->Flush();
@@ -431,20 +480,38 @@ void Session::run() {
         const afg::FramePlan plan = pacer.plan(now_ns());
         const afg::Resolved rs = afg::resolve(plan, store);
         const bool noHeadroom = pacer.size() >= 2 && double(pacer.interval_ns()) < 1.25 * period;
-        if (!o.enabled || noHeadroom || rs.kind == afg::Resolved::None) {
+        // Post passes (Aero SR, looks, AI realism) apply to every frame shown, so with them on
+        // the overlay also shows (processed) real frames when there is no headroom to generate.
+        int newestSlot = -1;
+        if (usePost && noHeadroom && store.newest_id()) newestSlot = store.slot_of(store.newest_id());
+        if (usePost) {
+            const int fw = o.upscaler == 1 ? ov.width() : eng.width(), fh = o.upscaler == 1 ? ov.height() : eng.height();
+            if (fw != eng.final_width() || fh != eng.final_height()) eng.ensure_final(fw, fh);
+        }
+        auto show_post = [&](int layer) {
+            tSynth.begin(ctx);
+            eng.post(layer, post, postHistory);
+            tSynth.end(ctx);
+            postHistory = 0.8f;
+            ov.draw(eng.final_srv(), eng.ring_srv(), false, 0, eng.final_width(), eng.final_height(), 0.f);
+        };
+        const float sharpen = quality < 2 ? 0.25f : 0.f;
+        if (!o.enabled || (noHeadroom && newestSlot < 0) || rs.kind == afg::Resolved::None) {
             (!o.enabled ? c.paused : noHeadroom ? c.passthrough : c.none)++;
             ov.clear(0, 0, 0, 0);  // transparent: the game itself shows through
+        } else if (noHeadroom) {
+            show_post(newestSlot);
+            c.passthrough++;
         } else if (rs.kind == afg::Resolved::Generated) {
-            const afg::Params def;
-            if (o.anti_ghost) eng.set_occlusion(0.03f, 0.10f);
-            else eng.set_occlusion(def.occ_lo, def.occ_hi);
             tSynth.begin(ctx);
             eng.synth(rs.slot_a, rs.slot_b, rs.t, o.tint, rs.pair);
             tSynth.end(ctx);
-            ov.draw(eng.out_srv(), eng.ring_srv(), false, 0, eng.width(), eng.height(), quality < 2 ? 0.25f : 0.f);
+            if (usePost) show_post(-1);
+            else ov.draw(eng.out_srv(), eng.ring_srv(), false, 0, eng.width(), eng.height(), sharpen);
             c.generated++;
         } else {
-            ov.draw(eng.out_srv(), eng.ring_srv(), true, rs.slot_a, eng.width(), eng.height(), quality < 2 ? 0.25f : 0.f);
+            if (usePost) show_post(rs.slot_a);
+            else ov.draw(eng.out_srv(), eng.ring_srv(), true, rs.slot_a, eng.width(), eng.height(), sharpen);
             c.real++;
         }
         ov.present();

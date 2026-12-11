@@ -6,6 +6,10 @@
 #pragma once
 #include <windows.h>
 
+#include "afg/neural_look.hpp"
+#include "afg/params.hpp"
+#include "afg/post.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -20,7 +24,20 @@ struct Options {
     bool tint = false;        // debug: tint generated frames magenta
     bool hud = true;          // stats panel on the game
     bool enabled = true;      // false: overlay transparent (game shown directly)
+    // Same options as the phone app (afg presets):
+    int passes = 1;           // frame generation passes: 0 fast, 1 balanced, 2 quality, 3 hyper
+    int upscaler = 0;         // 0 stretch, 1 Aero SR (post passes render at the window's resolution)
+    int look = 0;             // 0 off, 1 natural, 2 vivid, 3 cinematic, 4 photoreal
+    float look_strength = 1.f;
+    float neural = 0.f;       // AI realism strength 0..1
+    bool neural_xl = true;    // use the PC "XL" network (else the phone-size one)
 };
+
+// Engine / post parameters for a set of options (shared with the self-test).
+afg::Params params_for(const Options& o);
+afg::PostParams post_for(const Options& o);
+// AI realism XL network embedded in the exe, or nullptr if the resource is missing.
+const afg::nl::Model* xl_model();
 
 struct Snapshot {
     bool running = false;

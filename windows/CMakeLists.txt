@@ -10,7 +10,9 @@ add_executable(AeroFrameGen WIN32
   src/main.cpp src/session.cpp src/d3d_engine.cpp src/capture.cpp src/overlay.cpp src/games.cpp src/selftest.cpp
   app.rc)
 add_dependencies(AeroFrameGen afg_hlsl_d3d)
-target_include_directories(AeroFrameGen PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/hlsl ${CMAKE_SOURCE_DIR}/tests)
+target_include_directories(AeroFrameGen PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/hlsl ${CMAKE_SOURCE_DIR}/tests
+  ${CMAKE_SOURCE_DIR}/tools/neural_look)  # app.rc embeds neural_look_xl.nlk (AI realism XL)
+set_source_files_properties(app.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/tools/neural_look/neural_look_xl.nlk)
 target_compile_definitions(AeroFrameGen PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
 target_link_libraries(AeroFrameGen PRIVATE afg_core d3d11 dxgi dcomp gdiplus ole32 shell32 uuid)
 if(MINGW)

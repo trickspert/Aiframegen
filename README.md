@@ -7,12 +7,12 @@ pass through. It works with Roblox, Minecraft (Java/Bedrock/PojavLauncher), Rock
 Brawl Stars and any other game, and never injects into the game.
 
 * **APK:** [`dist/AeroFrameGen-0.8.0-arm64.apk`](dist/AeroFrameGen-0.8.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
-* **Windows .exe:** [`dist/AeroFrameGen-0.1.0-win64.exe`](dist/AeroFrameGen-0.1.0-win64.exe) (Windows 10 2004+ / 11, any DX11 GPU incl. integrated)
+* **Windows .exe:** [`dist/AeroFrameGen-0.2.0-win64.exe`](dist/AeroFrameGen-0.2.0-win64.exe) (Windows 10 2004+ / 11, any DX11 GPU incl. integrated)
 * **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md) (phone), [`docs/PC_PLAN.md`](docs/PC_PLAN.md) (PC)
 
 ## Use on the PC
 
-1. Run `AeroFrameGen-0.1.0-win64.exe` (no install; Windows SmartScreen may ask: *More info → Run anyway*).
+1. Run `AeroFrameGen-0.2.0-win64.exe` (no install; Windows SmartScreen may ask: *More info → Run anyway*).
 2. First time: click **Run self-test**. It checks the GPU engine against the reference and
    benchmarks your graphics; the report is saved to `%LOCALAPPDATA%\AeroFrameGen\selftest.txt`.
 3. Set the game to **Borderless** or **Windowed** (not exclusive fullscreen) and your monitor to its
@@ -104,8 +104,9 @@ slider (Hyper Realistic uses 80 %).
 
 **PC: AI realism XL.** A 4x larger version (746k weights, 2x the input resolution, 4x finer grid,
 trained 1.5 h on ~3x the data) for PCs: [`dist/AeroNeuralLook-XL.nlk`](dist/AeroNeuralLook-XL.nlk).
-The Vulkan engine runs it today (`FrameGenEngine::load_neural`); the Windows exe gets it with the
-post-pass port (docs/PC_PLAN.md, phase 2).
+Built into the Windows exe since 0.2.0 (right column: Hyper Realistic, passes, Aero SR,
+look, AI realism, "XL network" toggle); the self-test checks it against the CPU reference and
+times it at 1080p.
 
 ![Phone vs XL model](docs/neural_look_xl.jpg)
 

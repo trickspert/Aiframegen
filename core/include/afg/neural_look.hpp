@@ -42,6 +42,7 @@ struct Model {
     std::vector<float> w;
     // PC model file: int32 'NLK2' magic, c1 c2 c3 c4 feat nb lw lh, then float32 weights.
     bool load_file(const char* path);
+    bool load_memory(const void* data, size_t bytes);  // same format, e.g. an embedded resource
 };
 // The compiled-in phone model (core/src/neural_look_weights.inc).
 const Model& phone_model();
