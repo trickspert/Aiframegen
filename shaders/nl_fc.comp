@@ -1,23 +1,30 @@
 #version 450
-// Neural Look global path: spatial mean of the 64-channel map, then 64-64 (ReLU) and 64-64.
+// Neural Look global path: spatial mean of the feat-channel map, then feat-feat (ReLU) and feat-feat.
 #extension GL_GOOGLE_include_directive : require
 #include "nl_common.glsl"
-layout(local_size_x = 64) in;
+layout(local_size_x = 128) in;  // afg::nl::kMaxFeat
 layout(push_constant) uniform PC {
-    int inOff, n, w1, b1, w2, b2, outOff;
+    int inOff, n, w1, b1, w2, b2, outOff, feat;
 } pc;
-shared float m[64], h[64];
+shared float m[128], h[128];
 void main() {
     int o = int(gl_LocalInvocationID.x);
-    float s = 0.0;
-    for (int i = 0; i < pc.n; ++i) s += nl[pc.inOff + o * pc.n + i];
-    m[o] = s / float(pc.n);
+    bool act = o < pc.feat;
+    if (act) {
+        float s = 0.0;
+        for (int i = 0; i < pc.n; ++i) s += nl[pc.inOff + o * pc.n + i];
+        m[o] = s / float(pc.n);
+    }
     barrier();
-    float a = nl[pc.b1 + o];
-    for (int i = 0; i < 64; ++i) a += nl[pc.w1 + o * 64 + i] * m[i];
-    h[o] = max(a, 0.0);
+    if (act) {
+        float a = nl[pc.b1 + o];
+        for (int i = 0; i < pc.feat; ++i) a += nl[pc.w1 + o * pc.feat + i] * m[i];
+        h[o] = max(a, 0.0);
+    }
     barrier();
-    a = nl[pc.b2 + o];
-    for (int i = 0; i < 64; ++i) a += nl[pc.w2 + o * 64 + i] * h[i];
-    nl[pc.outOff + o] = a;
+    if (act) {
+        float a = nl[pc.b2 + o];
+        for (int i = 0; i < pc.feat; ++i) a += nl[pc.w2 + o * pc.feat + i] * h[i];
+        nl[pc.outOff + o] = a;
+    }
 }

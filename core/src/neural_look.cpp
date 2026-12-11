@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 
 namespace afg::nl {
 
@@ -10,7 +12,9 @@ const float kWeights[] = {
 #include "neural_look_weights.inc"
 };
 
-Layout make_layout() {
+}  // namespace
+
+Layout make_layout(const Config& c) {
     Layout L;
     int off = 0;
     auto add = [&](int cin, int cout, int k) {
@@ -20,15 +24,39 @@ Layout make_layout() {
         off += cout;
         return l;
     };
-    L.c1 = add(3, 8, 3), L.c2 = add(8, 16, 3), L.c3 = add(16, 32, 3), L.c4 = add(32, 64, 3);
-    L.l1 = add(64, 64, 3), L.l2 = add(64, 64, 3);
-    L.g1 = add(64, 64, 3), L.g2 = add(64, 64, 3);
-    L.f1 = add(64, 64, 0), L.f2 = add(64, 64, 0);
-    L.fuse = add(64, kCoeffs * kBins, 1);
+    const int f = c.feat;
+    L.c1 = add(3, c.ch[0], 3), L.c2 = add(c.ch[0], c.ch[1], 3), L.c3 = add(c.ch[1], c.ch[2], 3), L.c4 = add(c.ch[2], c.ch[3], 3);
+    L.l1 = add(c.ch[3], f, 3), L.l2 = add(f, f, 3);
+    L.g1 = add(c.ch[3], f, 3), L.g2 = add(f, f, 3);
+    L.f1 = add(f, f, 0), L.f2 = add(f, f, 0);
+    L.fuse = add(f, kCoeffs * c.nb, 1);
     L.gw1 = add(3, 8, 0), L.gw2 = add(8, 1, 0);
     L.total = off;
     return L;
 }
+
+bool Model::load_file(const char* path) {
+    FILE* fp = std::fopen(path, "rb");
+    if (!fp) return false;
+    int32_t h[9];
+    bool ok = std::fread(h, 4, 9, fp) == 9 && h[0] == 0x324B4C4E;
+    if (ok) {
+        Config c;
+        for (int i = 0; i < 4; ++i) c.ch[i] = h[1 + i];
+        c.feat = h[5], c.nb = h[6], c.lw = h[7], c.lh = h[8];
+        ok = c.feat > 0 && c.feat <= kMaxFeat && c.nb > 1 && c.nb <= 32 && c.lw >= 32 && c.lh >= 16;
+        if (ok) {
+            cfg = c;
+            L = make_layout(c);
+            w.resize(size_t(L.total));
+            ok = std::fread(w.data(), 4, w.size(), fp) == w.size();
+        }
+    }
+    std::fclose(fp);
+    return ok;
+}
+
+namespace {
 
 // 3x3 conv, padding 1, stride s (PyTorch semantics), CHW.
 std::vector<float> conv3(const std::vector<float>& w, const Layer& l, const std::vector<float>& in, int iw, int ih, int s,
@@ -55,19 +83,22 @@ std::vector<float> conv3(const std::vector<float>& w, const Layer& l, const std:
 }
 }  // namespace
 
-const Layout& layout() {
-    static const Layout L = make_layout();
-    return L;
+const Model& phone_model() {
+    static const Model m = [] {
+        Model x;
+        x.cfg = Config{};
+        x.L = make_layout(x.cfg);
+        x.w.assign(std::begin(kWeights), std::end(kWeights));
+        return x;
+    }();
+    return m;
 }
+const Layout& layout() { return phone_model().L; }
+const std::vector<float>& weights() { return phone_model().w; }
 
-const std::vector<float>& weights() {
-    static const std::vector<float> w(std::begin(kWeights), std::end(kWeights));
-    return w;
-}
-
-std::vector<float> low_res(const ImageRGBA8& src, int& lw, int& lh) {
-    lw = src.w >= src.h ? kLowLong : kLowShort;
-    lh = src.w >= src.h ? kLowShort : kLowLong;
+std::vector<float> low_res(const ImageRGBA8& src, const Config& cf, int& lw, int& lh) {
+    lw = src.w >= src.h ? cf.lw : cf.lh;
+    lh = src.w >= src.h ? cf.lh : cf.lw;
     std::vector<float> lo(size_t(3) * lw * lh);
     for (int y = 0; y < lh; ++y) {
         const int y0 = (y * src.h) / lh, y1 = ((y + 1) * src.h + lh - 1) / lh;
@@ -86,8 +117,10 @@ std::vector<float> low_res(const ImageRGBA8& src, int& lw, int& lh) {
     return lo;
 }
 
-Grid predict_grid(const std::vector<float>& w, const std::vector<float>& lo, int lw, int lh) {
-    const Layout& L = layout();
+Grid predict_grid(const Model& M, const std::vector<float>& lo, int lw, int lh) {
+    const Layout& L = M.L;
+    const std::vector<float>& w = M.w;
+    const int F = M.cfg.feat;
     int w1, h1, w2, h2, w3, h3, w4, h4;
     auto x = conv3(w, L.c1, lo, lw, lh, 2, true, w1, h1);
     x = conv3(w, L.c2, x, w1, h1, 2, true, w2, h2);
@@ -99,37 +132,40 @@ Grid predict_grid(const std::vector<float>& w, const std::vector<float>& lo, int
     int gw1, gh1, gw2, gh2;
     auto g = conv3(w, L.g1, f, w4, h4, 2, true, gw1, gh1);
     g = conv3(w, L.g2, g, gw1, gh1, 2, true, gw2, gh2);
-    float m[64], h[64], gl[64];
-    for (int c = 0; c < 64; ++c) {
+    std::vector<float> m(static_cast<size_t>(F)), h(static_cast<size_t>(F)), gl(static_cast<size_t>(F));
+    for (int c = 0; c < F; ++c) {
         float s = 0;
         for (int i = 0; i < gw2 * gh2; ++i) s += g[size_t(c) * gw2 * gh2 + i];
-        m[c] = s / float(gw2 * gh2);
+        m[size_t(c)] = s / float(gw2 * gh2);
     }
-    for (int o = 0; o < 64; ++o) {
+    for (int o = 0; o < F; ++o) {
         float a = w[size_t(L.f1.b + o)];
-        for (int i = 0; i < 64; ++i) a += w[size_t(L.f1.w + o * 64 + i)] * m[i];
-        h[o] = std::max(a, 0.f);
+        for (int i = 0; i < F; ++i) a += w[size_t(L.f1.w + o * F + i)] * m[size_t(i)];
+        h[size_t(o)] = std::max(a, 0.f);
     }
-    for (int o = 0; o < 64; ++o) {
+    for (int o = 0; o < F; ++o) {
         float a = w[size_t(L.f2.b + o)];
-        for (int i = 0; i < 64; ++i) a += w[size_t(L.f2.w + o * 64 + i)] * h[i];
-        gl[o] = a;
+        for (int i = 0; i < F; ++i) a += w[size_t(L.f2.w + o * F + i)] * h[size_t(i)];
+        gl[size_t(o)] = a;
     }
     Grid G;
-    G.gw = w4, G.gh = h4;
-    const int n = kCoeffs * kBins, cells = w4 * h4;
+    G.gw = w4, G.gh = h4, G.nb = M.cfg.nb;
+    const int n = kCoeffs * G.nb, cells = w4 * h4;
     G.v.assign(size_t(n) * cells, 0.f);
     for (int o = 0; o < n; ++o)
         for (int i = 0; i < cells; ++i) {
             float a = w[size_t(L.fuse.b + o)];
-            for (int c = 0; c < 64; ++c) a += w[size_t(L.fuse.w + o * 64 + c)] * std::max(loc[size_t(c) * cells + i] + gl[c], 0.f);
+            for (int c = 0; c < F; ++c)
+                a += w[size_t(L.fuse.w + o * F + c)] * std::max(loc[size_t(c) * cells + i] + gl[size_t(c)], 0.f);
             G.v[size_t(o) * cells + i] = a;
         }
     return G;
 }
 
-void apply(const std::vector<float>& w, const Grid& g, float u, float v, const float in[3], float out[3]) {
-    const Layout& L = layout();
+void apply(const Model& M, const Grid& g, float u, float v, const float in[3], float out[3]) {
+    const Layout& L = M.L;
+    const std::vector<float>& w = M.w;
+    const int kBins = g.nb;
     // Guide: tiny per-pixel MLP, sigmoid output in (0, 1).
     float z = w[size_t(L.gw2.b)];
     for (int i = 0; i < 8; ++i) {

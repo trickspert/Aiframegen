@@ -67,7 +67,7 @@ struct PcPost {
     float sharpen, clarity, hdr, contrast, vibrance, warmth, bloom, vignette;
     float shadows, shine;
     float neural;
-    int nlGridOff, nlGw, nlGh, nlGw1, nlGb1, nlGw2, nlGb2;
+    int nlGridOff, nlGw, nlGh, nlGw1, nlGb1, nlGw2, nlGb2, nlNb;
 };
 static_assert(sizeof(PcPost) <= 128, "post push constants");
 struct PcNlInput {
@@ -78,8 +78,9 @@ struct PcNlConv {
     float history;
 };
 struct PcNlFc {
-    int inOff, n, w1, b1, w2, b2, outOff;
+    int inOff, n, w1, b1, w2, b2, outOff, feat;
 };
+int cdiv(int a, int b) { return (a + b - 1) / b; }
 struct PcMedian {
     int lw, lh, gw, gh, offA, offB, inOff, outOff;
     float slack;
@@ -186,30 +187,7 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     finalW_ = W_, finalH_ = H_;
     if (!ctx.create_image(W_, H_, 1, fmt, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, final_))
         return fail("final image");
-    {  // Neural Look: weights + scratch (activations, grid) in one buffer
-        const auto& L = afg::nl::layout();
-        const auto& wts = afg::nl::weights();
-        if (int(wts.size()) != L.total) return fail("neural look weights size");
-        nlScratch_ = L.total;
-        const int lo = 3 * afg::nl::kLowLong * afg::nl::kLowShort;
-        nlTotal_ = nlScratch_ + lo + lo * 8 / 3 / 4 + lo * 16 / 3 / 16 + lo * 32 / 3 / 64 + 3 * (lo * 64 / 3 / 256) + 4096 + 128 +
-                   afg::nl::kCoeffs * afg::nl::kBins * (lo / 3 / 256);
-        if (!ctx.create_buffer(VkDeviceSize(nlTotal_) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, dl,
-                               nl_))
-            return fail("neural look buffer");
-        Buffer st;
-        if (!ctx.create_buffer(VkDeviceSize(wts.size()) * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, st))
-            return fail("neural look staging");
-        std::memcpy(st.mapped, wts.data(), wts.size() * 4);
-        VkCommandBuffer cb = ctx.begin_once();
-        VkBufferCopy bc{0, 0, VkDeviceSize(wts.size()) * 4};
-        vkCmdCopyBuffer(cb, st.buf, nl_.buf, 1, &bc);
-        vkCmdFillBuffer(cb, nl_.buf, VkDeviceSize(nlScratch_) * 4, VkDeviceSize(nlTotal_ - nlScratch_) * 4, 0);
-        const bool ok = ctx.submit_once(cb);
-        ctx.destroy_buffer(st);
-        if (!ok) return fail("neural look upload");
-    }
+    if (!alloc_neural(ctx, afg::nl::phone_model())) return fail("neural look buffer");
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
@@ -501,6 +479,41 @@ void FrameGenEngine::cmd_probe(VkCommandBuffer cb, int slot, int x, int y) {
     barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
 }
 
+bool FrameGenEngine::alloc_neural(Context& ctx, const afg::nl::Model& m) {
+    if (int(m.w.size()) != m.L.total) return false;
+    const auto& c = m.cfg;
+    const int lw = c.lw, lh = c.lh, a = lw * lh, F = c.feat;
+    const int s16 = cdiv(lw, 16) * cdiv(lh, 16);
+    nlScratch_ = m.L.total;
+    nlTotal_ = nlScratch_ + 3 * a + c.ch[0] * cdiv(lw, 2) * cdiv(lh, 2) + c.ch[1] * cdiv(lw, 4) * cdiv(lh, 4) +
+               c.ch[2] * cdiv(lw, 8) * cdiv(lh, 8) + c.ch[3] * s16 + 2 * F * s16 + F * cdiv(lw, 32) * cdiv(lh, 32) +
+               F * cdiv(lw, 64) * cdiv(lh, 64) + F + afg::nl::kCoeffs * c.nb * s16 + 64;
+    ctx.destroy_buffer(nl_);
+    if (!ctx.create_buffer(VkDeviceSize(nlTotal_) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, nl_))
+        return false;
+    Buffer st;
+    if (!ctx.create_buffer(VkDeviceSize(m.w.size()) * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, st))
+        return false;
+    std::memcpy(st.mapped, m.w.data(), m.w.size() * 4);
+    VkCommandBuffer cb = ctx.begin_once();
+    VkBufferCopy bc{0, 0, VkDeviceSize(m.w.size()) * 4};
+    vkCmdCopyBuffer(cb, st.buf, nl_.buf, 1, &bc);
+    vkCmdFillBuffer(cb, nl_.buf, VkDeviceSize(nlScratch_) * 4, VkDeviceSize(nlTotal_ - nlScratch_) * 4, 0);
+    const bool ok = ctx.submit_once(cb);
+    ctx.destroy_buffer(st);
+    nlModel_ = &m;
+    return ok;
+}
+
+bool FrameGenEngine::load_neural(Context& ctx, const afg::nl::Model& m) {
+    vkDeviceWaitIdle(ctx.device);
+    if (!alloc_neural(ctx, m)) return false;
+    write_post_descriptors(ctx);
+    return true;
+}
+
 bool FrameGenEngine::ensure_final(Context& ctx, int w, int h) {
     if (w == finalW_ && h == finalH_ && final_.img) return true;
     vkDeviceWaitIdle(ctx.device);  // the descriptor set may be referenced by pending work
@@ -518,8 +531,9 @@ bool FrameGenEngine::ensure_final(Context& ctx, int w, int h) {
 }
 
 void FrameGenEngine::cmd_neural(VkCommandBuffer cb, int srcLayer, float history) {
-    const auto& L = afg::nl::layout();
-    const int lw = W_ >= H_ ? afg::nl::kLowLong : afg::nl::kLowShort, lh = W_ >= H_ ? afg::nl::kLowShort : afg::nl::kLowLong;
+    const auto& L = nlModel_->L;
+    const auto& cfg = nlModel_->cfg;
+    const int lw = W_ >= H_ ? cfg.lw : cfg.lh, lh = W_ >= H_ ? cfg.lh : cfg.lw;
     int off = nlScratch_;
     auto take = [&](int n) {
         const int o = off;
@@ -552,14 +566,14 @@ void FrameGenEngine::cmd_neural(VkCommandBuffer cb, int srcLayer, float history)
     const int loc = conv(L.l2, l1, w4, h4, 1, false, t1, t2);
     const int g1 = conv(L.g1, f, w4, h4, 2, true, g1w, g1h);
     const int g2 = conv(L.g2, g1, g1w, g1h, 2, true, g2w, g2h);
-    const int glo = take(64);
-    PcNlFc fc{g2, g2w * g2h, L.f1.w, L.f1.b, L.f2.w, L.f2.b, glo};
+    const int glo = take(cfg.feat);
+    PcNlFc fc{g2, g2w * g2h, L.f1.w, L.f1.b, L.f2.w, L.f2.b, glo, cfg.feat};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, nlFc_.p);
     vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(fc), &fc);
     vkCmdDispatch(cb, 1, 1, 1);
     cs_barrier(cb);
     // The grid lives at a fixed offset (end of the buffer) so its history survives frames.
-    nlGridOff_ = nlTotal_ - afg::nl::kCoeffs * afg::nl::kBins * w4 * h4;
+    nlGridOff_ = nlTotal_ - afg::nl::kCoeffs * cfg.nb * w4 * h4;
     conv(L.fuse, loc, w4, h4, 1, false, t1, t2, glo, nlGridOff_, history);
     nlGw_ = w4, nlGh_ = h4;
 }
@@ -582,8 +596,8 @@ void FrameGenEngine::cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostP
     }
     PcPost pp{W_, H_, finalW_, finalH_, srcLayer, p.upscale, grid ? 1 : 0, postGw_, postGh_, cells,
               p.sharpen, p.clarity, p.hdr, p.contrast, p.vibrance, p.warmth, p.bloom, p.vignette, p.shadows, p.shine,
-              p.neural, nlGridOff_, nlGw_, nlGh_, afg::nl::layout().gw1.w, afg::nl::layout().gw1.b, afg::nl::layout().gw2.w,
-              afg::nl::layout().gw2.b};
+              p.neural, nlGridOff_, nlGw_, nlGh_, nlModel_->L.gw1.w, nlModel_->L.gw1.b, nlModel_->L.gw2.w,
+              nlModel_->L.gw2.b, nlModel_->cfg.nb};
     dispatch(cb, post_p_, &pp, sizeof(pp), finalW_, finalH_);
     barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);

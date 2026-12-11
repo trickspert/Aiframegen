@@ -20,6 +20,7 @@
 
 #include "afg/framegen.hpp"
 #include "afg/params.hpp"
+#include "afg/neural_look.hpp"
 #include "afg/post.hpp"
 #include "afg_vk/context.hpp"
 
@@ -56,6 +57,8 @@ public:
     void cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostParams& p, float history = 0.f);
     // (Re)creates the post output at w x h. Waits for the device when it changes.
     bool ensure_final(Context& ctx, int w, int h);
+    // Swap the AI realism network (e.g. the PC "XL" model file). The model must outlive the engine.
+    bool load_neural(Context& ctx, const afg::nl::Model& m);
     VkImage final_image() const { return final_.img; }
     // Copy the RGBA8 texel (x, y) of a ring slot to host memory (capture checks);
     // read it with read_probe() after the submission completed.
@@ -110,6 +113,8 @@ private:
     Pipe nlInput_, nlConv_, nlFc_;
     int nlScratch_ = 0, nlTotal_ = 0, nlGridOff_ = 0, nlGw_ = 1, nlGh_ = 1;
     void cmd_neural(VkCommandBuffer cb, int srcLayer, float history);
+    bool alloc_neural(Context& ctx, const afg::nl::Model& m);
+    const afg::nl::Model* nlModel_ = nullptr;
     int finalW_ = 0, finalH_ = 0, postGw_ = 0, postGh_ = 0;
     void write_post_descriptors(Context& ctx);
     bool uploadReady_ = false;

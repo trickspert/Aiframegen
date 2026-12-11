@@ -8,6 +8,7 @@
 
 #include "afg/framegen.hpp"
 #include "afg/pacer.hpp"
+#include "afg/neural_look.hpp"
 #include "afg/post.hpp"
 #include "afg_vk/context.hpp"
 #include "afg_vk/engine.hpp"
@@ -168,6 +169,41 @@ TEST(gpu_matches_cpu_ai_preset) {
     prm.temporal = 0;  // single pair here; temporal is covered by the hyper sequence test
     parity(s, 0.5f, 45.0, prm);
     parity(Scene{}, 0.5f, 45.0, prm);
+}
+
+// PC "XL" network size (wider, 16 bins, 512x256 input): GPU == CPU with any weights.
+TEST(gpu_neural_xl_matches_cpu) {
+    static nl::Model m;
+    m.cfg.ch[0] = 16, m.cfg.ch[1] = 32, m.cfg.ch[2] = 64, m.cfg.ch[3] = 128;
+    m.cfg.feat = 128, m.cfg.nb = 16, m.cfg.lw = 512, m.cfg.lh = 256;
+    m.L = nl::make_layout(m.cfg);
+    m.w.assign(size_t(m.L.total), 0.f);
+    uint32_t r = 12345;
+    for (float& v : m.w) {
+        r = r * 1664525u + 1013904223u;
+        v = (float((r >> 8) & 0xFFFF) / 65535.f - 0.5f) * 0.08f;
+    }
+    for (int k = 0; k < 12; ++k)  // fuse bias ~ identity affine so the output is a picture
+        for (int z = 0; z < 16; ++z) m.w[size_t(m.L.fuse.b + k * 16 + z)] = (k == 0 || k == 5 || k == 10) ? 1.f : 0.f;
+    Scene s;
+    s.w = 320, s.h = 180;
+    const auto A = render(s, 0.f);
+    vkx::FrameGenEngine eng;
+    std::string err;
+    CHECK_MSG(eng.init(*g_ctx, s.w, s.h, Params{}, &err), "%s", err.c_str());
+    CHECK(eng.load_neural(*g_ctx, m));
+    CHECK(eng.upload(*g_ctx, 1, A));
+    PostParams pp;
+    pp.neural = 1.f;
+    pp.neural_model = &m;
+    const ImageRGBA8 cpu = post_process(A, s.w, s.h, pp);
+    ImageRGBA8 gpu;
+    CHECK(eng.post(*g_ctx, 1, pp, s.w, s.h, gpu));
+    int maxd = 0;
+    for (size_t i = 0; i < cpu.px.size(); ++i) maxd = std::max(maxd, std::abs(int(cpu.px[i]) - int(gpu.px[i])));
+    std::printf("  xl: gpu-vs-cpu %.2f dB, max diff %d, changed %.2f dB from source\n", psnr(gpu, cpu), maxd, psnr(cpu, A));
+    CHECK(maxd <= 2);
+    eng.destroy(*g_ctx);
 }
 
 TEST(gpu_pairs_and_stats_readback) {

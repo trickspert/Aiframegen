@@ -25,6 +25,7 @@ struct PostParams {
     float shadows = 0.f;      // deepen pixels darker than their surroundings (contact-shadow look)
     float shine = 0.f;        // lift pixels brighter than their surroundings (specular look)
     float neural = 0.f;       // Aero Neural Look strength (learned photoreal transform), 0..1
+    const void* neural_model = nullptr;  // afg::nl::Model*, nullptr = compiled-in phone model
     bool needs_grid() const { return clarity != 0.f || hdr != 0.f || bloom != 0.f || shadows != 0.f || shine != 0.f; }
     bool identity() const {
         return upscale == 0 && sharpen == 0.f && !needs_grid() && contrast == 0.f && vibrance == 0.f && warmth == 0.f &&

@@ -125,10 +125,11 @@ ImageRGBA8 post_process(const ImageRGBA8& src, int dw, int dh, const PostParams&
     PostGrid g;
     if (grid) g = post_grid(src, p);
     nl::Grid ng;
+    const nl::Model& nm = p.neural_model ? *static_cast<const nl::Model*>(p.neural_model) : nl::phone_model();
     if (p.neural > 0.f) {
         int lw, lh;
-        const auto lo = nl::low_res(src, lw, lh);
-        ng = nl::predict_grid(nl::weights(), lo, lw, lh);
+        const auto lo = nl::low_res(src, nm.cfg, lw, lh);
+        ng = nl::predict_grid(nm, lo, lw, lh);
     }
     const float kx = float(src.w) / float(dw), ky = float(src.h) / float(dh);
     for (int y = 0; y < dh; ++y)
@@ -147,7 +148,7 @@ ImageRGBA8 post_process(const ImageRGBA8& src, int dw, int dh, const PostParams&
             if (p.neural > 0.f) {
                 const float in[3] = {c.r, c.g, c.b};
                 float o[3];
-                nl::apply(nl::weights(), ng, (float(x) + 0.5f) / float(dw), (float(y) + 0.5f) / float(dh), in, o);
+                nl::apply(nm, ng, (float(x) + 0.5f) / float(dw), (float(y) + 0.5f) / float(dh), in, o);
                 c = {c.r + (o[0] - c.r) * p.neural, c.g + (o[1] - c.g) * p.neural, c.b + (o[2] - c.b) * p.neural};
             }
             float G[4] = {0, 0, 0, 0.5f};

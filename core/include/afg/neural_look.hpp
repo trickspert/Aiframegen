@@ -10,9 +10,19 @@
 
 namespace afg::nl {
 
-constexpr int kBins = 8;      // luma bins of the grid
 constexpr int kCoeffs = 12;   // 3x4 affine per bin
-constexpr int kLowLong = 256, kLowShort = 128;  // low-res input (landscape 256x128, portrait 128x256)
+
+// Network size (tools/neural_look/model.py CONFIGS). Phone: compiled in. XL: PC model file.
+struct Config {
+    int ch[4] = {8, 16, 32, 64};  // strided encoder widths
+    int feat = 64;                 // local / global path width
+    int nb = 8;                    // luma bins of the grid
+    int lw = 256, lh = 128;        // low-res input, landscape (portrait swaps)
+};
+// Phone defaults, kept for the shaders' documentation.
+constexpr int kBins = 8;
+constexpr int kLowLong = 256, kLowShort = 128;
+constexpr int kMaxFeat = 128;  // shaders size their shared memory for this
 
 // Offsets (floats) of each layer's weights and bias in the flat weight array,
 // in tools/neural_look/model.py ORDER.
@@ -24,20 +34,30 @@ struct Layout {
     Layer c1, c2, c3, c4, l1, l2, g1, g2, f1, f2, fuse, gw1, gw2;
     int total = 0;
 };
-const Layout& layout();
+Layout make_layout(const Config& c);
 
-// Compiled-in trained weights (core/src/neural_look_weights.inc).
+struct Model {
+    Config cfg;
+    Layout L;
+    std::vector<float> w;
+    // PC model file: int32 'NLK2' magic, c1 c2 c3 c4 feat nb lw lh, then float32 weights.
+    bool load_file(const char* path);
+};
+// The compiled-in phone model (core/src/neural_look_weights.inc).
+const Model& phone_model();
+// Back-compat accessors for the phone model.
+const Layout& layout();
 const std::vector<float>& weights();
 
 struct Grid {
-    int gw = 0, gh = 0;
-    std::vector<float> v;  // [kCoeffs * kBins][gh][gw], channel = coeff * kBins + bin
+    int gw = 0, gh = 0, nb = 8;
+    std::vector<float> v;  // [kCoeffs * nb][gh][gw], channel = coeff * nb + bin
 };
 
 // Low-res input: adaptive average pool of src (0..1 floats, CHW).
-std::vector<float> low_res(const ImageRGBA8& src, int& lw, int& lh);
-Grid predict_grid(const std::vector<float>& w, const std::vector<float>& lo, int lw, int lh);
+std::vector<float> low_res(const ImageRGBA8& src, const Config& c, int& lw, int& lh);
+Grid predict_grid(const Model& m, const std::vector<float>& lo, int lw, int lh);
 // Transform one colour (0..1) at normalised position (u, v) in [0, 1).
-void apply(const std::vector<float>& w, const Grid& g, float u, float v, const float in[3], float out[3]);
+void apply(const Model& m, const Grid& g, float u, float v, const float in[3], float out[3]);
 
 }  // namespace afg::nl

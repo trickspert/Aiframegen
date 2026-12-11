@@ -23,7 +23,10 @@ import torch.nn.functional as F
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from model import NeuralLook, PatchD, export, LW, LH  # noqa: E402
+from model import CONFIGS, NeuralLook, PatchD, export  # noqa: E402
+
+
+LW, LH = 256, 128  # training crop size (set from --size in main)
 
 
 def load_dir(d, n_crops, label_filter=False):
@@ -76,9 +79,14 @@ def main():
     ap.add_argument("--w_color", type=float, default=0.4)
     ap.add_argument("--w_tv", type=float, default=0.02)
     ap.add_argument("--w_chroma", type=float, default=0.0, help="low-pass chroma anchor (keeps the game's hues)")
+    ap.add_argument("--size", default="phone", choices=sorted(CONFIGS))
+    ap.add_argument("--crop", type=int, default=0, help="training crop width (default: the model's low-res width)")
     a = ap.parse_args()
     random.seed(0)
     torch.manual_seed(0)
+    global LW, LH
+    LW = a.crop or CONFIGS[a.size]["lw"]
+    LH = LW // 2
     os.makedirs(a.out, exist_ok=True)
     game = []
     for d in a.game:
@@ -90,7 +98,7 @@ def main():
     print(f"game crops {len(game)}, photo crops {len(photo)}", flush=True)
     hold = game[:16]
     game = game[16:]
-    G, D = NeuralLook(), PatchD()
+    G, D = NeuralLook(a.size), PatchD()
     Gema = copy.deepcopy(G)  # exponential moving average of G: the exported model (stable, no late-run colour swings)
     for q in Gema.parameters():
         q.requires_grad_(False)
@@ -137,8 +145,9 @@ def main():
                 rows.append(np.concatenate([hold[i], (ys[i].permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)], 1))
             Image.fromarray(np.concatenate(rows, 0)).save(os.path.join(a.out, f"sample_{it:05d}.jpg"), quality=90)
             torch.save(Gema.state_dict(), os.path.join(a.out, f"G_{it:05d}.pt"))
-            n = export(Gema, os.path.join(a.out, f"neural_look_{it:05d}.bin"))
-            export(Gema, os.path.join(a.out, "neural_look.bin"))
+            hdr = a.size != "phone"
+            n = export(Gema, os.path.join(a.out, f"neural_look_{it:05d}.bin"), header=hdr)
+            export(Gema, os.path.join(a.out, "neural_look.bin"), header=hdr)
     print("exported", n, "floats")
 
 

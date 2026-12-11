@@ -16,9 +16,16 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-NB = 8          # luma bins
 NC = 12         # 3x4 affine coefficients
-LW, LH = 256, 128  # low-res input (landscape); portrait uses 128x256
+
+# Sizes. "phone": what runs at 120 Hz on a phone GPU (187k weights). "xl": for PCs
+# (about 4x the weights, 2x the low-res input, a 32x16x16 grid).
+CONFIGS = {
+    "phone": dict(ch=(8, 16, 32, 64), feat=64, nb=8, lw=256, lh=128),
+    "xl": dict(ch=(16, 32, 64, 128), feat=128, nb=16, lw=512, lh=256),
+}
+NB = CONFIGS["phone"]["nb"]
+LW, LH = CONFIGS["phone"]["lw"], CONFIGS["phone"]["lh"]
 
 
 def conv(ci, co, s=1):
@@ -26,19 +33,24 @@ def conv(ci, co, s=1):
 
 
 class NeuralLook(nn.Module):
-    def __init__(self):
+    def __init__(self, size="phone"):
         super().__init__()
-        self.c1, self.c2, self.c3, self.c4 = conv(3, 8, 2), conv(8, 16, 2), conv(16, 32, 2), conv(32, 64, 2)
-        self.l1, self.l2 = conv(64, 64), conv(64, 64)
-        self.g1, self.g2 = conv(64, 64, 2), conv(64, 64, 2)
-        self.f1, self.f2 = nn.Linear(64, 64), nn.Linear(64, 64)
-        self.fuse = nn.Conv2d(64, NC * NB, 1)
+        cfg = CONFIGS[size]
+        self.size, self.cfg = size, cfg
+        a, b, c, d = cfg["ch"]
+        f, nb = cfg["feat"], cfg["nb"]
+        self.nb, self.lw, self.lh = nb, cfg["lw"], cfg["lh"]
+        self.c1, self.c2, self.c3, self.c4 = conv(3, a, 2), conv(a, b, 2), conv(b, c, 2), conv(c, d, 2)
+        self.l1, self.l2 = conv(d, f), conv(f, f)
+        self.g1, self.g2 = conv(d, f, 2), conv(f, f, 2)
+        self.f1, self.f2 = nn.Linear(f, f), nn.Linear(f, f)
+        self.fuse = nn.Conv2d(f, NC * nb, 1)
         self.gw1, self.gw2 = nn.Linear(3, 8), nn.Linear(8, 1)
         # Start as the identity: every bin holds [I | 0].
         nn.init.normal_(self.fuse.weight, 0, 1e-3)
         ident = torch.tensor([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], dtype=torch.float32)
         with torch.no_grad():
-            self.fuse.bias.copy_(ident.repeat_interleave(NB))  # channel = k * NB + z
+            self.fuse.bias.copy_(ident.repeat_interleave(nb))  # channel = k * nb + z
 
     def grid(self, lo):
         x = F.relu(self.c1(lo))
@@ -52,7 +64,7 @@ class NeuralLook(nn.Module):
         fused = F.relu(loc + g[:, :, None, None])
         gr = self.fuse(fused)  # B, NC*NB, gh, gw
         b, _, gh, gw = gr.shape
-        return gr.view(b, NC, NB, gh, gw)
+        return gr.view(b, NC, self.nb, gh, gw)
 
     def guide(self, full):
         x = full.permute(0, 2, 3, 1)  # B H W 3
@@ -61,7 +73,7 @@ class NeuralLook(nn.Module):
 
     def forward(self, full, lo=None):
         if lo is None:
-            lo = F.adaptive_avg_pool2d(full, (LH, LW) if full.shape[3] >= full.shape[2] else (LW, LH))
+            lo = F.adaptive_avg_pool2d(full, (self.lh, self.lw) if full.shape[3] >= full.shape[2] else (self.lw, self.lh))
         gr = self.grid(lo)
         b, _, h, w = full.shape
         gz = self.guide(full)
@@ -92,13 +104,20 @@ class PatchD(nn.Module):
 ORDER = ["c1", "c2", "c3", "c4", "l1", "l2", "g1", "g2", "f1", "f2", "fuse", "gw1", "gw2"]
 
 
-def export(model, path):
-    """Raw float32: for each layer in ORDER, weight (PyTorch layout) then bias."""
+def export(model, path, header=False):
+    """Raw float32: for each layer in ORDER, weight (PyTorch layout) then bias.
+    header=True prefixes int32 magic 'NLK2' and c1 c2 c3 c4 feat nb lw lh (PC model files)."""
     import numpy as np
     parts = []
+    if header:
+        c = model.cfg
+        hdr = np.array([0x324B4C4E, *c["ch"], c["feat"], c["nb"], c["lw"], c["lh"]], dtype=np.int32)
     for n in ORDER:
         m = getattr(model, n)
         parts += [m.weight.detach().numpy().ravel(), m.bias.detach().numpy().ravel()]
     a = np.concatenate(parts).astype(np.float32)
-    a.tofile(path)
+    with open(path, "wb") as fo:
+        if header:
+            fo.write(hdr.tobytes())
+        fo.write(a.tobytes())
     return a.size

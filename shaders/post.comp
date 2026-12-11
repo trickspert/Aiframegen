@@ -18,6 +18,7 @@ layout(push_constant) uniform PC {
     float neural;        // Neural Look strength (0 = off)
     int nlGridOff, nlGw, nlGh;
     int nlGw1, nlGb1, nlGw2, nlGb2;  // guide MLP weight offsets
+    int nlNb;                        // luma bins of the grid
 } pc;
 
 // Neural Look: guide MLP + trilinear grid slice + 3x4 affine (mirrors afg::nl::apply).
@@ -30,14 +31,14 @@ vec3 neural_apply(vec3 c, float u, float v) {
     float gz = 1.0 / (1.0 + exp(-z));
     float ix = clamp(u * float(pc.nlGw) - 0.5, 0.0, float(pc.nlGw - 1));
     float iy = clamp(v * float(pc.nlGh) - 0.5, 0.0, float(pc.nlGh - 1));
-    float iz = clamp(gz * 8.0 - 0.5, 0.0, 7.0);
+    float iz = clamp(gz * float(pc.nlNb) - 0.5, 0.0, float(pc.nlNb - 1));
     int x0 = int(floor(ix)), y0 = int(floor(iy)), z0 = int(floor(iz));
-    int x1 = min(x0 + 1, pc.nlGw - 1), y1 = min(y0 + 1, pc.nlGh - 1), z1 = min(z0 + 1, 7);
+    int x1 = min(x0 + 1, pc.nlGw - 1), y1 = min(y0 + 1, pc.nlGh - 1), z1 = min(z0 + 1, pc.nlNb - 1);
     float fx = ix - float(x0), fy = iy - float(y0), fz = iz - float(z0);
     int cells = pc.nlGw * pc.nlGh;
     float A[12];
     for (int k = 0; k < 12; ++k) {
-        int b0 = pc.nlGridOff + (k * 8 + z0) * cells, b1 = pc.nlGridOff + (k * 8 + z1) * cells;
+        int b0 = pc.nlGridOff + (k * pc.nlNb + z0) * cells, b1 = pc.nlGridOff + (k * pc.nlNb + z1) * cells;
         float c00 = nl[b0 + y0 * pc.nlGw + x0] + (nl[b0 + y0 * pc.nlGw + x1] - nl[b0 + y0 * pc.nlGw + x0]) * fx;
         float c01 = nl[b0 + y1 * pc.nlGw + x0] + (nl[b0 + y1 * pc.nlGw + x1] - nl[b0 + y1 * pc.nlGw + x0]) * fx;
         float c10 = nl[b1 + y0 * pc.nlGw + x0] + (nl[b1 + y0 * pc.nlGw + x1] - nl[b1 + y0 * pc.nlGw + x0]) * fx;
