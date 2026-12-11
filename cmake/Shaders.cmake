@@ -55,7 +55,7 @@ function(afg_hlsl_shaders target src_dir out_dir mode)
     if(mode STREQUAL "d3d")
       set(out ${out_dir}/${name}.hlsl.inc)
       add_custom_command(OUTPUT ${out}
-        COMMAND ${AFG_GLSLANG} --target-env vulkan1.1 -I${src_dir} -o ${spv} ${sh}
+        COMMAND ${AFG_GLSLANG} --target-env vulkan1.1 -DAFG_NO_AI -I${src_dir} -o ${spv} ${sh}
         COMMAND ${AFG_PY} ${gen} ${AFG_SPIRV_CROSS} ${spv} ${out} d3d
         DEPENDS ${sh} ${includes} ${gen} VERBATIM)
     else()

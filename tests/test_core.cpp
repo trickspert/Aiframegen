@@ -170,6 +170,27 @@ TEST(hyper_preset_improves_hard_motion) {
     }
 }
 
+TEST(ai_preset_beats_hyper_on_unseen_scenes) {
+    // The learned blend was trained on random layered scenes with texture seeds
+    // >= 5000; these test scenes (seeds 0/3, square object) were never seen.
+    Scene a, b, c;
+    b.bg_vx = 15, b.bg_vy = -7, b.fg_vx = -30, b.fg_vy = 14;
+    c.bg_vx = 0, c.bg_vy = 0, c.fg_vx = 20, c.fg_vy = 0;
+    for (const Scene& s : {a, b, c}) {
+        const auto Z = render(s, -1.f), A = render(s, 0.f), B = render(s, 1.f), gt = render(s, 0.5f);
+        double db[2];
+        for (int k = 0; k < 2; ++k) {
+            CpuFrameGen g(preset_params(3 + k));
+            g.estimate(Z, A);
+            const FlowField prev = g.flow();
+            g.estimate(A, B, &prev);
+            db[k] = psnr(g.generate(0.5f), gt, 4);
+        }
+        std::printf("  hyper %.2f dB  ai %.2f dB  (%+.2f)\n", db[0], db[1], db[1] - db[0]);
+        CHECK(db[1] > db[0] + 0.1);
+    }
+}
+
 TEST(post_off_is_identity) {
     const ImageRGBA8 a = render(Scene{}, 0.3f);
     const ImageRGBA8 o = post_process(a, a.w, a.h, look_preset(0, false));

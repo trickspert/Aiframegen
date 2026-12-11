@@ -134,3 +134,28 @@ Post passes (`post_reduce.comp`, `post.comp`, `core/src/post.cpp`): 16x16-cell g
 mean luma + bloom, 5x5 binomial blur, joint-bilateral upsampling of the mean (sigma 0.1)
 to avoid halos, then clarity / local tone map / S-curve / vibrance / warmth / bloom /
 vignette. Aero SR = clamped Catmull-Rom + contrast-limited 5-tap sharpen.
+
+## 4d. AI blend (0.6.0)
+
+Formulation: per pixel, a softmax mixture over 7 candidates that exist in the real frames
+(A at -tV, B at +(1-t)V, A and B at the pixel, A/B along the most different neighbour vector O,
+and the classic result). Inputs: the 21 candidate colours + t, occlusion weight, best mismatch,
+side-test errors eA/eB. MLP 26-32-32-7, ReLU, Charbonnier loss on 0..1 colours, Adam, 6 epochs.
+
+Data: `afg_aidata gen` renders random layered scenes (moving background + 1-3 rectangles or
+discs; band-limited, blocky voxel-like, striped or smooth textures; optional static HUD; 4x4
+supersampled, exact ground truth at t = 0.25/0.5/0.75), runs the Hyper pipeline and keeps 50 %
+of uncertain and 3 % of easy pixels: 1.89 M samples from 600 scenes.
+
+Held-out evaluation (`afg_aidata eval`): unit-test scenes (different renderer, texture seeds
+0/3) default +0.24, fast object +0.54, still background +1.11, faster object +0.30, 640x360
++0.80, 40 random scenes from an unseen seed range +0.53 dB; mean +0.59. 16 epochs: +0.48
+(slightly overfit), so 6 are used. Gating to uncertain pixels (w > 0 or mismatch > 0.03): +0.58.
+
+GPU: `synth.comp` carries the weights as const arrays (`shaders/ai_weights.glsl`, generated
+with `core/src/ai_weights.inc` from the same model.bin); parity 99 dB. The Windows HLSL is built
+with -DAFG_NO_AI for now (fxc would unroll the MLP loops at first-run compile).
+
+Not yet measured: cost on Adreno (2.1k MACs per uncertain pixel), and quality on real game
+footage. The model never saw real games; it can only re-weight real samples, which bounds the
+damage, but it is labelled as experimental in the docs.

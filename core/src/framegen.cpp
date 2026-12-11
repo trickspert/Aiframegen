@@ -287,7 +287,6 @@ static inline float smoothstep(float e0, float e1, float x) {
 
 ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField& fl, float t, const Params& p,
                       SynthStats* stats, const SynthHook* hook) {
-    const bool wantAi = p.ai || hook;
     const AiModel& model = ai_model();
     assert(A.w == B.w && A.h == B.h);
     ImageRGBA8 out(A.w, A.h);
@@ -342,7 +341,9 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
             }
             const float w = smoothstep(p.occ_lo, p.occ_hi, bestErr);
             bool pickB = t >= 0.5f;  // default: temporally nearest side
-            // AI inputs: the other layer's vector and the side-test errors, for every pixel.
+            // AI inputs: the other layer's vector and the side-test errors.
+            const bool aiMix = p.ai && (w > 0.f || bestErr > p.ai_gate);
+            const bool wantAi = aiMix || hook;
             Vec2 aiO = bestV;
             float aiEA = 0, aiEB = 0;
             RGBf altA = ba, altB = bb;
@@ -400,7 +401,7 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
                 for (int k = 0; k < kAiCand; ++k) s.cand[k][0] = cs[k].r, s.cand[k][1] = cs[k].g, s.cand[k][2] = cs[k].b;
                 s.t = t, s.w = w, s.err = bestErr, s.eA = aiEA, s.eB = aiEB;
                 if (hook) (*hook)(x, y, s);
-                if (p.ai) ai_blend(model, s, col);
+                if (aiMix) ai_blend(model, s, col);
             }
             o[0] = uint8_t(std::clamp(std::lround(col[0]), 0L, 255L));
             o[1] = uint8_t(std::clamp(std::lround(col[1]), 0L, 255L));

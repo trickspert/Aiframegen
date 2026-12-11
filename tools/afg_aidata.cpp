@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <string>
@@ -193,7 +194,9 @@ int main(int argc, char** argv) {
             if (!ai) return psnr(synthesize(A, B, g.flow(), t, classic), gt, 4);
             // Same pipeline, model from file instead of the compiled-in one.
             ImageRGBA8 out = synthesize(A, B, g.flow(), t, classic);
+            static const float gate = std::getenv("AI_GATE") ? float(std::atof(std::getenv("AI_GATE"))) : -1.f;
             SynthHook hook = [&](int x, int y, const AiSample& s) {
+                if (!(s.w > 0.f || s.err > gate)) return;
                 float c[3];
                 ai_blend(m, s, c);
                 uint8_t* o = out.at(x, y);

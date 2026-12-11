@@ -69,6 +69,8 @@ struct PcSynth {
     int statsBase;
     int sharp;
     int synthRadius;
+    int ai;
+    float aiGate;
 };
 static_assert(sizeof(PcSynth) <= 128 && sizeof(PcSearch) <= 128, "push constants exceed guaranteed 128 bytes");
 
@@ -408,7 +410,7 @@ void FrameGenEngine::cmd_synth(VkCommandBuffer cb, int a, int b, float t, bool t
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set0_, 0, nullptr);
     PcSynth ps{W_, H_, gdims_[0].w, gdims_[0].h, fl(pair, 2 * levels_ + 1), a, b, t,
                p_.kappa, p_.kappa_cap, p_.occ_lo, p_.occ_hi, p_.occ_min_sep, p_.occ_margin, p_.scene_cut, p_.scene_floor, tint ? 1 : 0,
-               pair * kStatsWords, p_.sharp, p_.synth_radius};
+               pair * kStatsWords, p_.sharp, p_.synth_radius, p_.ai, p_.ai_gate};
     dispatch(cb, synth_, &ps, sizeof(ps), W_, H_);
     barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);

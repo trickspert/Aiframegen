@@ -36,9 +36,11 @@ struct Params {
     int qpel = 0;                 // extra quarter-pixel refinement after the half-pixel pass
     int synth_radius = 1;         // synth candidates: bilinear + (2r+1)^2 nearest blocks (r = 1 or 2)
     int ai = 0;                   // final mix by the learned per-pixel model (afg/ai.hpp)
+    float ai_gate = 0.03f;        // ...only where the classic result is uncertain (occlusion weight > 0
+                                  // or mismatch above this): measured to keep the whole gain (+0.58 dB)
 };
 
-// Named presets for the UI: 0 Fast, 1 Balanced (classic), 2 Quality, 3 Hyper.
+// Named presets for the UI: 0 Fast, 1 Balanced (classic), 2 Quality, 3 Hyper, 4 AI.
 inline Params preset_params(int quality_level) {
     Params p;
     if (quality_level <= 0) p.sharp = 0;  // Fast: bilinear final samples (cheaper synth)
@@ -47,6 +49,7 @@ inline Params preset_params(int quality_level) {
         p.synth_radius = 2;
     }
     if (quality_level >= 3) p.temporal = 1;  // Hyper
+    if (quality_level >= 4) p.ai = 1;        // AI: Hyper + learned blend
     // (A wide "rescue" search for badly matched blocks was measured too: +3 dB on a
     // fast object but -1 to -1.8 dB on ordinary scenes, with or without temporal
     // predictors, so it is not part of any preset.)

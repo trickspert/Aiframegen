@@ -260,14 +260,14 @@ public class MainActivity extends Activity {
         TextView t = Ui.text(this, "HYPER REALISTIC", 18, Ui.CYAN, Ui.BOLD);
         t.setLetterSpacing(0.08f);
         titles.addView(t);
-        titles.addView(Ui.text(this, "Every quality pass + Aero SR upscaling + Photoreal lighting", 12, Ui.SUB, null));
+        titles.addView(Ui.text(this, "AI frame generation + Aero SR upscaling + Photoreal lighting", 12, Ui.SUB, null));
         head.addView(titles, Ui.weight(1));
         hyperSwitch = new Switch(this);
         styleSwitch(hyperSwitch);
         hyperSwitch.setChecked(Prefs.hyperRealistic(this));
         hyperSwitch.setOnCheckedChangeListener((v, on) -> {
             if (syncing) return;
-            p.edit().putInt(Prefs.PASSES, on ? 3 : 1).putInt(Prefs.UPSCALER, on ? 1 : 0).putInt(Prefs.LOOK, on ? 4 : 0).apply();
+            p.edit().putInt(Prefs.PASSES, on ? 4 : 1).putInt(Prefs.UPSCALER, on ? 1 : 0).putInt(Prefs.LOOK, on ? 4 : 0).apply();
             syncHyper();
             Engine.applyOptions(this);
         });
@@ -284,7 +284,7 @@ public class MainActivity extends Activity {
         card.addView(drag);
 
         label(card, "Frame generation passes");
-        passesSeg = new Segmented(this, new String[] {"Fast", "Balanced", "Quality", "Hyper"}, Prefs.passes(this), i -> {
+        passesSeg = new Segmented(this, new String[] {"Fast", "Balanced", "Quality", "Hyper", "AI"}, Prefs.passes(this), i -> {
             p.edit().putInt(Prefs.PASSES, i).apply();
             syncHyper();
             Engine.applyOptions(this);
@@ -356,7 +356,8 @@ public class MainActivity extends Activity {
         lookSeg.select(Prefs.look(this));
         syncing = false;
         preview.update(Prefs.look(this), Prefs.lookStrength(this) / 100f, Prefs.sharpenValue(this));
-        String[] passCost = {"lightest", "standard", "about 2x synth cost", "about 2x synth + temporal motion"};
+        String[] passCost = {"lightest", "standard", "about 2x synth cost", "about 2x synth + temporal motion",
+                "Hyper + learned blend at uncertain pixels"};
         String[] lookInfo = {"", " · Natural: gentle local contrast", " · Vivid: punchy colour", " · Cinema: film grade, warm, bloom",
                 " · Photoreal: local tone mapping, contact-shadow depth, highlight shine, steady over time"};
         String s = "Passes: " + passCost[Prefs.passes(this)] + lookInfo[Prefs.look(this)];

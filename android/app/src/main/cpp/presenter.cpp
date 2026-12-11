@@ -739,7 +739,7 @@ std::string Presenter::stats() const {
                   m.enabled ? "" : "PAUSED - tap Resume in the notification\n", m.game_fps, m.out_fps, m.panel_hz, m.lock,
                   m.gen_pct, m.real_pct, m.pass_pct, m.paused_pct, m.early_pct, m.late_pct, m.miss_pct, m.ingest_ms,
                   m.lag_ms, m.arrival ? " (arrival)" : "", m.dup_per_s);
-    static const char* kPasses[4] = {"Fast", "Balanced", "Quality", "Hyper"};
+    static const char* kPasses[5] = {"Fast", "Balanced", "Quality", "Hyper", "AI"};
     static const char* kLooks[5] = {"", " | look Natural", " | look Vivid", " | look Cinematic", " | look Photoreal"};
     Options o;
     {
@@ -747,7 +747,7 @@ std::string Presenter::stats() const {
         o = opt_;
     }
     char mode[96];
-    std::snprintf(mode, sizeof mode, "\npasses %s%s%s", kPasses[std::clamp(o.quality, 0, 3)], o.upscaler ? " | Aero SR" : "",
+    std::snprintf(mode, sizeof mode, "\npasses %s%s%s", kPasses[std::clamp(o.quality, 0, 4)], o.upscaler ? " | Aero SR" : "",
                   kLooks[std::clamp(o.look, 0, 4)]);
     return std::string(buf) + mode;
 }

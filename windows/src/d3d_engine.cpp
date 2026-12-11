@@ -59,6 +59,8 @@ struct PcSynth {
     int statsBase;
     int sharp;
     int synthRadius;
+    int ai;
+    float aiGate;
 };
 constexpr UINT kCbBytes = 128;
 static_assert(sizeof(PcSynth) <= kCbBytes && sizeof(PcSearch) <= kCbBytes, "constants exceed buffer");
@@ -376,7 +378,7 @@ void D3DEngine::synth(int a, int b, float t, bool tint, int pair) {
     bind(false, nullptr);
     PcSynth ps{W_, H_, gdims_[0].w, gdims_[0].h, fl(pair, 2 * levels_ + 1), a, b, t,
                p_.kappa, p_.kappa_cap, p_.occ_lo, p_.occ_hi, p_.occ_min_sep, p_.occ_margin, p_.scene_cut, p_.scene_floor,
-               tint ? 1 : 0, pair * kStatsWords, p_.sharp, p_.synth_radius};
+               tint ? 1 : 0, pair * kStatsWords, p_.sharp, p_.synth_radius, p_.ai, p_.ai_gate};
     dispatch(synth_, &ps, sizeof(ps), W_, H_);
     // Release the UAV so the presenter can sample `out`.
     ID3D11UnorderedAccessView* nu[5] = {};

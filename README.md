@@ -6,7 +6,7 @@ phone, Direct3D 11 compute on PC), and draws them in an overlay that clicks and 
 pass through. It works with Roblox, Minecraft (Java/Bedrock/PojavLauncher), Rocket League,
 Brawl Stars and any other game, and never injects into the game.
 
-* **APK:** [`dist/AeroFrameGen-0.5.1-arm64.apk`](dist/AeroFrameGen-0.5.1-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
+* **APK:** [`dist/AeroFrameGen-0.6.0-arm64.apk`](dist/AeroFrameGen-0.6.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
 * **Windows .exe:** [`dist/AeroFrameGen-0.1.0-win64.exe`](dist/AeroFrameGen-0.1.0-win64.exe) (Windows 10 2004+ / 11, any DX11 GPU incl. integrated)
 * **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md) (phone), [`docs/PC_PLAN.md`](docs/PC_PLAN.md) (PC)
 
@@ -47,6 +47,17 @@ One switch in the app turns on three groups of extra passes, and each group can 
 | **Balanced** | classic pipeline (0.4.0 behaviour) | default 34.2 dB · fast object 24.7 · object on still background 26.5 · sub-pixel 46.8 |
 | **Quality** | + quarter-pixel motion refinement, 25 instead of 9 candidate vectors per pixel | 34.3 · 25.1 · 26.7 · **49.7** |
 | **Hyper** | + temporal predictors: the previous pair's motion, projected forward one frame, seeds every search level | 34.2 · **27.5** · **36.8** · **49.7** |
+| **AI** (0.6.0) | Hyper + a learned blend at uncertain pixels (see below) | **34.4** · **28.1** · **37.9** · 49.7 |
+
+**AI mode.** A 26-32-32-7 neural network (2.3k weights) runs per pixel where the classic
+result is uncertain (occlusions, mismatches; ~0.6 dB of gain is kept when it runs only there).
+It does not paint pixels: it outputs weights that mix 7 colours that already exist in the two
+real frames (motion-compensated samples, the other layer's samples, the co-located pixels and
+the classic result), so it cannot invent colours. It was trained here on 1.9 million pixels from
+600 random procedural scenes (`tools/afg_aidata.cpp` + `tools/train_ai.py`, numpy, 13 s), and
+tested on scenes it never saw: +0.2 to +1.1 dB on every one, +0.6 dB on average. It has not been
+trained on real game footage, so judge it in your games and switch back to Hyper if you see
+anything odd. The Hyper Realistic switch uses AI + Aero SR + Photoreal.
 
 * **Aero SR** upscales from the capture resolution to the screen with a clamped bicubic
   kernel + contrast-limited sharpening (2x test: 39.4 dB vs 35.8 dB for plain stretching).

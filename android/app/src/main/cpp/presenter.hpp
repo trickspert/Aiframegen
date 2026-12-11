@@ -33,7 +33,7 @@ struct Options {
     bool debug_tint = false; // magenta tint on generated pixels
     float refresh_hz = 120.f;
     int anti_ghost = 0;      // 0 normal, 1 strong (show one frame instead of blending earlier)
-    int quality = 1;         // frame generation passes: 0 fast, 1 balanced, 2 quality, 3 hyper
+    int quality = 1;         // frame generation passes: 0 fast, 1 balanced, 2 quality, 3 hyper, 4 ai
     int upscaler = 0;        // 0 bilinear stretch, 1 Aero SR (to the screen's resolution)
     int look = 0;            // 0 off, 1 natural, 2 vivid, 3 cinematic, 4 photoreal
     float look_strength = 1.f;  // scales every look effect (0..1.5)

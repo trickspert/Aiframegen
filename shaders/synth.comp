@@ -2,6 +2,9 @@
 // Full-resolution synthesis of the frame at phase t between ring[a] and ring[b].
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
+#ifndef AFG_NO_AI  // the Windows build compiles without the learned blend (fxc compile time)
+#include "ai_weights.glsl"
+#endif
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 4, rgba8) uniform writeonly image2D outImg;
@@ -16,6 +19,8 @@ layout(push_constant) uniform PC {
     int statsBase;
     int sharp;      // 1: final colours with clamped Catmull-Rom (matches afg::bicubic_rgb)
     int synthRadius;  // candidate blocks: (2r+1)^2 around the nearest, r = 1 or 2
+    int ai;           // 1: learned blend where the classic result is uncertain (afg/ai.hpp)
+    float aiGate;
 } pc;
 
 vec3 fetch_rgb(int s, float x, float y) {
@@ -67,6 +72,50 @@ vec3 fetch_rgb_sharp(int s, float x, float y) {
 
 float rgb_err(vec3 a, vec3 b) { return (abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b)) * (1.0 / 765.0); }
 
+#ifndef AFG_NO_AI
+// Learned blend (mirrors afg::ai_blend): a 26-32-32-7 MLP whose softmax mixes
+// 7 candidate colours that exist in the real frames.
+vec3 ai_blend(vec3 cs[7], float t, float w, float err, float eA, float eB) {
+    float f[26];
+    for (int c = 0; c < 7; ++c) {
+        f[3 * c] = cs[c].r * (1.0 / 255.0);
+        f[3 * c + 1] = cs[c].g * (1.0 / 255.0);
+        f[3 * c + 2] = cs[c].b * (1.0 / 255.0);
+    }
+    f[21] = t;
+    f[22] = w;
+    f[23] = min(err * 4.0, 1.0);
+    f[24] = min(eA * 4.0, 1.0);
+    f[25] = min(eB * 4.0, 1.0);
+    float h1[32], h2[32], z[7];
+    for (int i = 0; i < 32; ++i) {
+        float a = AI_B1[i];
+        for (int j = 0; j < 26; ++j) a += AI_W1[i * 26 + j] * f[j];
+        h1[i] = a > 0.0 ? a : 0.0;
+    }
+    for (int i = 0; i < 32; ++i) {
+        float a = AI_B2[i];
+        for (int j = 0; j < 32; ++j) a += AI_W2[i * 32 + j] * h1[j];
+        h2[i] = a > 0.0 ? a : 0.0;
+    }
+    float zmax = -1e30;
+    for (int i = 0; i < 7; ++i) {
+        float a = AI_B3[i];
+        for (int j = 0; j < 32; ++j) a += AI_W3[i * 32 + j] * h2[j];
+        z[i] = a;
+        zmax = max(zmax, a);
+    }
+    float sum = 0.0;
+    for (int i = 0; i < 7; ++i) {
+        z[i] = exp(z[i] - zmax);
+        sum += z[i];
+    }
+    vec3 o = vec3(0.0);
+    for (int i = 0; i < 7; ++i) o += (z[i] / sum) * cs[i];
+    return o;
+}
+#endif
+
 void store(ivec2 p, vec3 c255) { imageStore(outImg, p, vec4(clamp(floor(c255 + 0.5), 0.0, 255.0) * (1.0 / 255.0), 1.0)); }
 
 void main() {
@@ -109,6 +158,28 @@ void main() {
     }
     float w = smoothstep(pc.occLo, pc.occHi, bestErr);
     bool pickB = t >= 0.5;
+#ifdef AFG_NO_AI
+    bool aiMix = false;
+#else
+    bool aiMix = pc.ai != 0 && (w > 0.0 || bestErr > pc.aiGate);
+#endif
+    vec2 aiO = bestV;
+    float aiEA = 0.0, aiEB = 0.0;
+    vec3 altA = ba, altB = bb;
+    if (aiMix) {
+        float od = 0.0;
+        for (int k = 0; k < nc; ++k) {
+            float d = l1(cand[k], bestV);
+            if (d > od) { od = d; aiO = cand[k]; }
+        }
+        if (od >= pc.occMinSep) {
+            vec2 pa = vec2(x, y) - t * bestV, pb = vec2(x, y) + (1.0 - t) * bestV;
+            aiEA = rgb_err(ba, fetch_rgb(pc.slotB, pa.x + aiO.x, pa.y + aiO.y));
+            aiEB = rgb_err(bb, fetch_rgb(pc.slotA, pb.x - aiO.x, pb.y - aiO.y));
+            altA = fetch_rgb(pc.slotA, x - t * aiO.x, y - t * aiO.y);
+            altB = fetch_rgb(pc.slotB, x + (1.0 - t) * aiO.x, y + (1.0 - t) * aiO.y);
+        }
+    }
     if (w > 0.0) {
         vec2 O = bestV;
         float od = 0.0;
@@ -131,6 +202,12 @@ void main() {
     vec3 pick = pickB ? bb : ba;
     vec3 blend = ba + (bb - ba) * t;
     vec3 c = blend + (pick - blend) * w;
+#ifndef AFG_NO_AI
+    if (aiMix) {
+        vec3 cs[7] = vec3[7](ba, bb, fetch_rgb(pc.slotA, x, y), fetch_rgb(pc.slotB, x, y), altA, altB, c);
+        c = ai_blend(cs, t, w, bestErr, aiEA, aiEB);
+    }
+#endif
     if (pc.debugTint != 0) c = mix(c, vec3(255.0, 0.0, 255.0), 0.15 + 0.5 * w);
     store(p, c);
 }

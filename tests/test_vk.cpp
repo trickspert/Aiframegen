@@ -159,6 +159,16 @@ TEST(gpu_post_matches_cpu) {
     eng.destroy(*g_ctx);
 }
 
+// AI preset: the learned blend in synth.comp must match afg::ai_blend.
+TEST(gpu_matches_cpu_ai_preset) {
+    Scene s;
+    s.bg_vx = 15, s.bg_vy = -7, s.fg_vx = -30, s.fg_vy = 14;
+    Params prm = preset_params(4);
+    prm.temporal = 0;  // single pair here; temporal is covered by the hyper sequence test
+    parity(s, 0.5f, 45.0, prm);
+    parity(Scene{}, 0.5f, 45.0, prm);
+}
+
 TEST(gpu_pairs_and_stats_readback) {
     Scene s;
     const auto A = render(s, 0.f), B = render(s, 1.f);
