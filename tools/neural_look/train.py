@@ -9,7 +9,9 @@ result anchored to the game: luma-gradient structure, low-pass colour anchor and
 grid total variation (smooth over space and luma -> no blotches, stable over time).
 """
 import argparse
+import copy
 import glob
+import math
 import os
 import random
 import sys
@@ -88,10 +90,17 @@ def main():
     hold = game[:16]
     game = game[16:]
     G, D = NeuralLook(), PatchD()
+    Gema = copy.deepcopy(G)  # exponential moving average of G: the exported model (stable, no late-run colour swings)
+    for q in Gema.parameters():
+        q.requires_grad_(False)
     og = torch.optim.Adam(G.parameters(), 2e-4, betas=(0.5, 0.999))
     od = torch.optim.Adam(D.parameters(), 2e-4, betas=(0.5, 0.999))
     t0 = time.time()
     for it in range(1, a.iters + 1):
+        lr = 2e-4 * 0.5 * (1 + math.cos(math.pi * (it - 1) / a.iters))  # cosine decay
+        for o in (og, od):
+            for gp in o.param_groups:
+                gp["lr"] = lr
         x, y = batch(game, a.bs), batch(photo, a.bs)
         out, gr = G(x)
         ld = ((D(y) - 1) ** 2).mean() + (D(out.detach()) ** 2).mean()
@@ -109,19 +118,24 @@ def main():
         og.zero_grad()
         lg.backward()
         og.step()
+        with torch.no_grad():
+            dec = min(0.999, (1 + it) / (10 + it))
+            for pe, pg in zip(Gema.parameters(), G.parameters()):
+                pe.mul_(dec).add_(pg, alpha=1 - dec)
         if it % 100 == 0:
             print(f"it {it}  D {ld.item():.3f}  adv {adv.item():.3f}  struct {struct.item():.4f}  color {color.item():.4f}"
                   f"  tv {tv.item():.4f}  {time.time() - t0:.0f}s", flush=True)
         if it % 500 == 0 or it == a.iters:
             with torch.no_grad():
                 xs = torch.from_numpy(np.stack(hold).astype(np.float32) / 255.0).permute(0, 3, 1, 2)
-                ys, _ = G(xs)
+                ys, _ = Gema(xs)
             rows = []
             for i in range(8):
                 rows.append(np.concatenate([hold[i], (ys[i].permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)], 1))
             Image.fromarray(np.concatenate(rows, 0)).save(os.path.join(a.out, f"sample_{it:05d}.jpg"), quality=90)
-            torch.save(G.state_dict(), os.path.join(a.out, "G.pt"))
-            n = export(G, os.path.join(a.out, "neural_look.bin"))
+            torch.save(Gema.state_dict(), os.path.join(a.out, f"G_{it:05d}.pt"))
+            n = export(Gema, os.path.join(a.out, f"neural_look_{it:05d}.bin"))
+            export(Gema, os.path.join(a.out, "neural_look.bin"))
     print("exported", n, "floats")
 
 
