@@ -129,3 +129,24 @@ Targets:
   Unverified.
 - **Unmeasured values.** iGPU timings are unmeasured. The self-test prints
   estimate/synth ms at 640×360 up to 1080p on the actual machine.
+
+## 6. PC version, phase 2 (planned Dec 2026): everything the phone has now
+
+What exists: `AeroFrameGen-0.1.0-win64.exe` (D3D11 overlay, Desktop Duplication, DComp
+click-through window, classic passes, GDI+ UI, `--selftest`). Since then the phone gained the
+Hyper / AI passes, Aero SR, looks, AI realism (Neural Look), the capture-loop guard, the space
+UI and the in-game HUD. The engine code is shared, so the plan is mostly wiring and UI.
+
+| Step | What | Notes / risks |
+|---|---|---|
+| 1 | **Passes presets** (Fast … Hyper) in the exe | D3D engine already mirrors tproj / quarter-pel / 5x5 synth; needs prevPair tracking in `session.cpp` + UI. |
+| 2 | **Post passes on D3D11**: Aero SR, looks, AI realism | post / nl shaders use UAV slots u6, u7, u9: D3D11.0 allows 8 CS UAVs (u0-u7), so remap to u0/u5/u6 for post passes, or require feature level 11_1 (64 UAVs; Intel Gen9+, AMD GCN+ iGPUs have it). Present pass then blits `final` instead of `out`. |
+| 3 | **AI blend** on D3D | fxc unrolls the MLP loops at first compile (slow). Use `[loop]` hints in the generated HLSL or ship precompiled DXBC built on Windows CI. |
+| 4 | **Space UI + HUD** for Windows | Same starfield / glass look in the GDI+ window; HUD = small layered window with the same pill / panel / dot modes; hotkeys stay (Ctrl+Alt+F/G/H). |
+| 5 | **Windows.Graphics.Capture** backend | Per-window capture (works when the game is partly off-screen, no capture-loop risk at all). |
+| 6 | **Minecraft Java mod** (section 3) | Exact motion from depth + camera; also usable on PojavLauncher. |
+| 7 | **AI realism trained on your games** | Same trainer; a few minutes of your own Roblox / Minecraft recordings improve it most. |
+
+Verification as before: `--selftest` on the target PC (GPU and WARP vs CPU reference, now
+including post / neural parity and a benchmark of each pass at 720p / 1080p), then real games.
+Needed from the user: CPU / GPU model, monitor refresh rate, and whether the 0.1.0 self-test passed.

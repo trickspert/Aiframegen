@@ -23,6 +23,8 @@ final class PowerButton extends View {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint sub = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint orbit = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint moon = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
     private State state = State.IDLE;
     private float angle, press, glowLevel;
@@ -35,9 +37,15 @@ final class PowerButton extends View {
         ring.setStrokeCap(Paint.Cap.ROUND);
         glow.setStyle(Paint.Style.STROKE);
         glow.setMaskFilter(new BlurMaskFilter(Ui.dp(c, 18), BlurMaskFilter.Blur.NORMAL));
-        fill.setColor(0xFF10131B);
+        fill.setColor(0xD90A0D18);
+        orbit.setStyle(Paint.Style.STROKE);
+        orbit.setStrokeWidth(Ui.dp(c, 1));
+        orbit.setColor(0x2EFFFFFF);
+        moon.setColor(Ui.CYAN);
+        moon.setMaskFilter(new BlurMaskFilter(Ui.dp(c, 4), BlurMaskFilter.Blur.SOLID));
         label.setColor(Ui.TEXT);
-        label.setTypeface(Ui.BOLD);
+        label.setTypeface(Ui.LIGHT);
+        label.setLetterSpacing(0.25f);
         label.setTextAlign(Paint.Align.CENTER);
         sub.setColor(Ui.SUB);
         sub.setTextAlign(Paint.Align.CENTER);
@@ -74,8 +82,8 @@ final class PowerButton extends View {
         float dt = lastFrame == 0 ? 0 : Math.min(0.05f, (now - lastFrame) * 1e-9f);
         lastFrame = now;
         float w = getWidth(), h = getHeight(), cx = w / 2f, cy = h / 2f;
-        float stroke = Ui.dp(getContext(), 10);
-        float r = Math.min(w, h) / 2f - Ui.dp(getContext(), 22);
+        float stroke = Ui.dp(getContext(), 6);
+        float r = Math.min(w, h) / 2f - Ui.dp(getContext(), 30);
         float scale = 1f - 0.04f * press;
         c.save();
         c.scale(scale, scale, cx, cy);
@@ -104,7 +112,13 @@ final class PowerButton extends View {
         ring.setStrokeWidth(stroke);
         c.drawArc(oval, 0, 360, false, ring);
 
-        label.setTextSize(r * 0.30f);
+        // Orbit with a small moon: the satellite circles while generation runs.
+        float ro = r + Ui.dp(getContext(), 18);
+        c.drawCircle(cx, cy, ro, orbit);
+        double ma = Math.toRadians(live ? angle * 0.6 - 90 : -90);
+        moon.setColor(state == State.PAUSED ? Ui.AMBER : live ? Ui.CYAN : Ui.SUB);
+        c.drawCircle(cx + (float) Math.cos(ma) * ro, cy + (float) Math.sin(ma) * ro, Ui.dp(getContext(), 4), moon);
+        label.setTextSize(r * 0.26f);
         sub.setTextSize(r * 0.12f);
         String text = state == State.RUNNING ? "ON" : state == State.PAUSED ? "PAUSED" : "START";
         c.drawText(text, cx, cy + r * 0.08f, label);

@@ -1,7 +1,6 @@
 package com.aero.framegen;
 
 import android.accessibilityservice.AccessibilityService;
-import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
@@ -15,7 +14,6 @@ import android.view.SurfaceView;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.FrameLayout;
-import android.widget.TextView;
 
 /**
  * Hosts the full-screen output window. An accessibility overlay is used
@@ -32,15 +30,14 @@ public class OverlayService extends AccessibilityService implements Engine.Liste
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
     private FrameLayout root;
-    private TextView statsView;
+    private HudView hud;
     private boolean shown;
 
     private final Runnable statsTick = new Runnable() {
         @Override
         public void run() {
-            if (statsView != null && shown) {
-                Display d = defaultDisplay();
-                statsView.setText(Engine.stats() + (d != null ? String.format(" | screen %.0f Hz", d.getRefreshRate()) : ""));
+            if (hud != null && shown) {
+                hud.refresh();
                 main.postDelayed(this, 500);
             }
         }
@@ -120,24 +117,35 @@ public class OverlayService extends AccessibilityService implements Engine.Liste
             }
         });
         root.addView(sv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        if (Prefs.stats(this)) {
-            statsView = new TextView(this);
-            statsView.setTextColor(Color.WHITE);
-            statsView.setTextSize(11);
-            statsView.setBackgroundColor(0x88000000);
-            statsView.setPadding(12, 6, 12, 6);
-            FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            root.addView(statsView, slp);
-        }
         try {
             wm.addView(root, lp);
             shown = true;
+            if (Prefs.stats(this)) showHud();
             main.post(statsTick);
             Log.i(TAG, "overlay shown over " + lastForegroundPkg);
         } catch (RuntimeException ex) {
             Log.e(TAG, "addView failed", ex);
             root = null;
+        }
+    }
+
+    /** Small touchable window above the frame overlay (the overlay itself never takes touches). */
+    private void showHud() {
+        WindowManager.LayoutParams hl = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT);
+        hl.gravity = Gravity.TOP | Gravity.START;
+        if (Build.VERSION.SDK_INT >= 30)
+            hl.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        hud = new HudView(this, wm, hl);
+        try {
+            wm.addView(hud, hl);
+        } catch (RuntimeException ex) {
+            Log.e(TAG, "HUD addView failed", ex);
+            hud = null;
         }
     }
 
@@ -171,7 +179,13 @@ public class OverlayService extends AccessibilityService implements Engine.Liste
             }
         }
         root = null;
-        statsView = null;
+        if (hud != null) {
+            try {
+                wm.removeView(hud);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        hud = null;
         shown = false;
         main.removeCallbacks(statsTick);
     }

@@ -6,7 +6,7 @@ phone, Direct3D 11 compute on PC), and draws them in an overlay that clicks and 
 pass through. It works with Roblox, Minecraft (Java/Bedrock/PojavLauncher), Rocket League,
 Brawl Stars and any other game, and never injects into the game.
 
-* **APK:** [`dist/AeroFrameGen-0.7.0-arm64.apk`](dist/AeroFrameGen-0.7.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
+* **APK:** [`dist/AeroFrameGen-0.8.0-arm64.apk`](dist/AeroFrameGen-0.8.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
 * **Windows .exe:** [`dist/AeroFrameGen-0.1.0-win64.exe`](dist/AeroFrameGen-0.1.0-win64.exe) (Windows 10 2004+ / 11, any DX11 GPU incl. integrated)
 * **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md) (phone), [`docs/PC_PLAN.md`](docs/PC_PLAN.md) (PC)
 
@@ -25,6 +25,13 @@ Brawl Stars and any other game, and never injects into the game.
    Quality **Fast**.
 
 ## Use on the phone
+
+0.8.0 look: a minimal "deep space" design (slow parallax starfield, frosted-glass panels,
+orbiting power button, foldable sections). While a game runs, a small **HUD pill** floats over
+it: tap to open the panel (fps, generated %, lag, active mode, quick Pause / Hyper / AI realism
+buttons), drag to move it, long-press or "Hide" to shrink it to a faint dot, tap the dot to bring
+it back. Turn it off entirely under Advanced → In-game HUD.
+
 
 1. Install the APK. Allow installing from unknown sources if asked.
 2. **Step 1:** tap *Open settings*, then Accessibility → Installed apps → Aero FrameGen → On.

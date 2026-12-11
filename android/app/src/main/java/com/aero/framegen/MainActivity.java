@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
     private PowerButton power;
     private TextView statusPill, heroHint, pauseChip, lagTile, gpuTile, modeTile, lastAppLabel;
     private GaugeView gauge;
+    private SpaceBackground space;
     private DemoView demo;
     private LinearLayout setupCard, setupList;
     private final List<Runnable> gameTileRefreshers = new ArrayList<>();
@@ -63,15 +64,21 @@ public class MainActivity extends Activity {
         p = Prefs.get(this);
         getWindow().getDecorView().setBackgroundColor(Ui.BG);
 
+        FrameLayout root = new FrameLayout(this);
+        space = new SpaceBackground(this);
+        root.addView(space, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
-        sv.setBackgroundColor(Ui.BG);
+        sv.setVerticalScrollBarEnabled(false);
+        root.addView(sv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
         col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(this, 16);
         col.setPadding(pad, pad, pad, pad * 2);
         sv.addView(col);
-        setContentView(sv);
+        setContentView(root);
         // Edge-to-edge (targetSdk 35+): keep content clear of the status and navigation bars.
         sv.setOnApplyWindowInsetsListener((v, ins) -> {
             int top, bottom;
@@ -105,24 +112,29 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ header
     private void buildHeader() {
         LinearLayout r = Ui.row(this);
-        TextView logo = Ui.text(this, "Aero", 28, Ui.TEXT, Ui.BOLD);
-        logo.getPaint().setShader(new android.graphics.LinearGradient(0, 0, Ui.dp(this, 70), 0, Ui.CYAN, Ui.VIOLET,
+        r.setPadding(0, Ui.dp(this, 10), 0, 0);
+        TextView logo = Ui.text(this, "AERO", 26, Ui.TEXT, Ui.LIGHT);
+        logo.setLetterSpacing(0.42f);
+        logo.getPaint().setShader(new android.graphics.LinearGradient(0, 0, Ui.dp(this, 120), 0, Ui.CYAN, Ui.VIOLET,
                 android.graphics.Shader.TileMode.CLAMP));
-        r.addView(logo);
-        TextView fg = Ui.text(this, " FrameGen", 28, Ui.TEXT, null);
-        r.addView(fg, Ui.weight(1));
+        r.addView(logo, Ui.weight(1));
         statusPill = Ui.text(this, "", 12, Ui.TEXT, Ui.MEDIUM);
         int h = Ui.dp(this, 6), w = Ui.dp(this, 12);
         statusPill.setPadding(w, h, w, h);
         r.addView(statusPill);
         col.addView(r);
-        col.addView(Ui.text(this, "AI-style frame generation for any game", 13, Ui.SUB, null));
+        TextView tag = Ui.text(this, "FRAME GENERATION · AI REALISM", 11, Ui.SUB, Ui.MEDIUM);
+        tag.setLetterSpacing(0.18f);
+        tag.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 6));
+        col.addView(tag);
     }
 
     // -------------------------------------------------------------------- hero
     private void buildHero() {
-        LinearLayout card = Ui.card(this, null, null);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
         power = new PowerButton(this);
         power.setOnClickListener(v -> {
             if (Engine.running()) CaptureService.stop(this);
@@ -144,7 +156,8 @@ public class MainActivity extends Activity {
 
     // -------------------------------------------------------------------- live
     private void buildLive() {
-        LinearLayout card = Ui.card(this, "Live", "What the game renders vs. what you see");
+        Section sec = new Section(this, "Live", "What the game renders vs. what you see", "sec_live", true);
+        LinearLayout card = sec.body();
         gauge = new GaugeView(this);
         card.addView(gauge);
         LinearLayout tiles = Ui.row(this);
@@ -153,7 +166,7 @@ public class MainActivity extends Activity {
         gpuTile = tile(tiles, "GPU / frame");
         modeTile = tile(tiles, "mode");
         card.addView(tiles);
-        col.addView(card, Ui.cardLp(this));
+        col.addView(sec, Ui.cardLp(this));
     }
 
     private TextView tile(LinearLayout parent, String caption) {
@@ -216,8 +229,9 @@ public class MainActivity extends Activity {
 
     // -------------------------------------------------------------------- demo
     private void buildDemo() {
-        LinearLayout card = Ui.card(this, "Feel the difference",
-                "Tap for slow motion · drag sideways to change speed");
+        Section sec = new Section(this, "Feel the difference", "Tap for slow motion · drag sideways to change speed",
+                "sec_demo", false);
+        LinearLayout card = sec.body();
         demo = new DemoView(this);
         demo.setScreenHz(Prefs.refresh(this));
         card.addView(demo);
@@ -240,7 +254,7 @@ public class MainActivity extends Activity {
         });
         r.addView(sb, Ui.weight(1));
         card.addView(r);
-        col.addView(card, Ui.cardLp(this));
+        col.addView(sec, Ui.cardLp(this));
     }
 
     // ---------------------------------------------------------------- settings
@@ -254,12 +268,12 @@ public class MainActivity extends Activity {
 
     private void buildHyper() {
         LinearLayout card = Ui.card(this, null, null);
-        card.setBackground(Ui.rounded(Ui.CARD, Ui.dp(this, 20), Ui.VIOLET, Ui.dp(this, 1)));
+        card.setBackground(Ui.glass(this, 26, 0x66A78BFA));
         LinearLayout head = Ui.row(this);
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView t = Ui.text(this, "HYPER REALISTIC", 18, Ui.CYAN, Ui.BOLD);
-        t.setLetterSpacing(0.08f);
+        TextView t = Ui.text(this, "HYPER REALISTIC", 16, Ui.CYAN, Ui.MEDIUM);
+        t.setLetterSpacing(0.2f);
         titles.addView(t);
         titles.addView(Ui.text(this, "AI frame generation + Aero SR + Photoreal lighting + AI realism", 12, Ui.SUB, null));
         head.addView(titles, Ui.weight(1));
@@ -382,7 +396,8 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- settings
     private void buildSettings() {
-        LinearLayout card = Ui.card(this, "Settings", "Apply instantly; capture resolution on next start");
+        Section sec = new Section(this, "Settings", "Capture, refresh rate, anti-ghosting", "sec_settings", false);
+        LinearLayout card = sec.body();
         label(card, "Capture resolution");
         card.addView(new Segmented(this, new String[] {"50%", "67%", "100%"}, Prefs.quality(this),
                 i -> p.edit().putInt(Prefs.QUALITY, i).apply()));
@@ -409,7 +424,7 @@ public class MainActivity extends Activity {
                 + "cap the game at half the refresh (60 fps → 120 Hz).", 12, Ui.SUB, null);
         hint.setPadding(0, Ui.dp(this, 10), 0, 0);
         card.addView(hint);
-        col.addView(card, Ui.cardLp(this));
+        col.addView(sec, Ui.cardLp(this));
     }
 
     private void label(LinearLayout card, String s) {
@@ -420,7 +435,8 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------- games
     private void buildGames() {
-        LinearLayout card = Ui.card(this, "Games", "Tap to turn the overlay on or off per game");
+        Section sec = new Section(this, "Games", "Tap to turn the overlay on or off per game", "sec_games", false);
+        LinearLayout card = sec.body();
         PackageManager pm = getPackageManager();
         LinearLayout r = null;
         int n = 0;
@@ -453,7 +469,7 @@ public class MainActivity extends Activity {
         }));
         card.addView(last);
         card.addView(switchRow("Run over every app", "Not only the games above", Prefs.ALL_APPS, false));
-        col.addView(card, Ui.cardLp(this));
+        col.addView(sec, Ui.cardLp(this));
     }
 
     private void gameTile(LinearLayout row, PackageManager pm, String pkg, String name, boolean gapBefore) {
@@ -508,8 +524,10 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- advanced
     private void buildAdvanced() {
-        LinearLayout card = Ui.card(this, "Advanced", null);
-        card.addView(switchRow("Stats on the game overlay", "fps, generated %, lag", Prefs.STATS, true));
+        Section sec = new Section(this, "Advanced", "Overlay HUD, root, debugging", "sec_adv", false);
+        LinearLayout card = sec.body();
+        card.addView(switchRow("In-game HUD", "Floating panel over the game: tap to expand, drag to move, long-press to hide",
+                Prefs.STATS, true));
         card.addView(switchRow("Force high refresh (root)", "Raises the system refresh floor while running; restored on stop",
                 Prefs.FORCE_HZ, true));
         card.addView(switchRow("Tint generated frames", "Magenta flicker = generation is working", Prefs.TINT, false));
@@ -533,7 +551,7 @@ public class MainActivity extends Activity {
             public void afterTextChanged(Editable s) { p.edit().putString(Prefs.EXTRA_PKGS, s.toString()).apply(); }
         });
         card.addView(extra);
-        col.addView(card, Ui.cardLp(this));
+        col.addView(sec, Ui.cardLp(this));
     }
 
     private LinearLayout switchRow(String title, String sub, String key, boolean def) {
@@ -560,12 +578,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (space != null) space.setRunning(true);
         main.post(tick);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        if (space != null) space.setRunning(false);
         main.removeCallbacks(tick);
     }
 
