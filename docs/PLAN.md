@@ -202,3 +202,16 @@ green bias (street photos are full of vegetation). (4) + low-pass chroma anchor 
 anchor 0.3: no cast; changes light, contrast, shadow depth and saturation toward camera
 statistics while keeping hues. Shipped: run 4, step 3000 (EMA). Visual check on held-out
 frames in docs/neural_look.jpg; no numeric photorealism score was computed.
+
+### XL model for PCs (Dec 2026)
+
+`--size xl`: 16-32-64-128 encoder, 128-wide local/global paths, 16 luma bins, 512x256 input,
+32x16x16 grid: 745,609 weights (4x), ~315 M multiply-adds per frame (phone: ~40 M). Trained
+7000 steps (bs 8, 512x256 crops, EMA, cosine LR, chroma anchor 3.0, colour 0.3; 1.5 h on 4 CPU
+cores) on 11,069 game crops (3D game screenshots + 2,000 GTA V frames, label maps removed) vs
+11,628 crops of 2,907 sunny/contrasty street photos. File: tools/neural_look/neural_look_xl.nlk
+(NLK2 header + float32), loaded with nl::Model::load_file / FrameGenEngine::load_neural.
+Visual comparison on held-out frames: docs/neural_look_xl.jpg. Compared with the phone model it
+keeps colours more vivid while adding the same camera-like contrast and shadow depth; on flat,
+untextured synthetic images (segmentation maps) it shows soft halos at strong edges, which real
+game frames did not show. GPU == CPU for the XL size (test_vk gpu_neural_xl_matches_cpu).

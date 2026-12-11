@@ -102,6 +102,13 @@ slider (Hyper Realistic uses 80 %).
 
 ![AI realism on held-out game frames](docs/neural_look.jpg)
 
+**PC: AI realism XL.** A 4x larger version (746k weights, 2x the input resolution, 4x finer grid,
+trained 1.5 h on ~3x the data) for PCs: [`dist/AeroNeuralLook-XL.nlk`](dist/AeroNeuralLook-XL.nlk).
+The Vulkan engine runs it today (`FrameGenEngine::load_neural`); the Windows exe gets it with the
+post-pass port (docs/PC_PLAN.md, phase 2).
+
+![Phone vs XL model](docs/neural_look_xl.jpg)
+
 The GPU shaders for every pass are checked against the C++ reference: identical motion
 vectors and 99 dB output for the passes, max 1/255 difference for the look and upscaler.
 

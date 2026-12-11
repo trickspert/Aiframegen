@@ -146,6 +146,7 @@ UI and the in-game HUD. The engine code is shared, so the plan is mostly wiring 
 | 5 | **Windows.Graphics.Capture** backend | Per-window capture (works when the game is partly off-screen, no capture-loop risk at all). |
 | 6 | **Minecraft Java mod** (section 3) | Exact motion from depth + camera; also usable on PojavLauncher. |
 | 7 | **AI realism trained on your games** | Same trainer; a few minutes of your own Roblox / Minecraft recordings improve it most. |
+| 8 | **AI realism XL** (trained, Dec 2026) | 746k-weight model for PCs, `dist/AeroNeuralLook-XL.nlk`; the exe picks phone or XL size from the self-test benchmark once step 2 lands. ~315 M MACs per frame: fine on Intel Iris Xe / Radeon 680M class iGPUs at 60 Hz (estimate, unmeasured). |
 
 Verification as before: `--selftest` on the target PC (GPU and WARP vs CPU reference, now
 including post / neural parity and a benchmark of each pass at 720p / 1080p), then real games.
