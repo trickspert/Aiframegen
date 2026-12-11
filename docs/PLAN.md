@@ -194,3 +194,11 @@ grey look.
 
 Parity: C++ reference vs PyTorch 100.5 dB (max 1/255); GPU (nl_input/nl_conv/nl_fc +
 slice in post.comp) vs C++ max 1/255 (test_vk gpu_post_matches_cpu, looks 5).
+
+Runs: (1) all 2,499 street photos: learned a grey, overcast, desaturated look; stopped at 700.
+(2) 848 sunny/contrasty photos, colour anchor 0.8: natural look mid-run, yellow-green cast in
+the last steps (GAN drift). (3) + generator EMA, cosine LR decay, checkpoints: steadier, still a
+green bias (street photos are full of vegetation). (4) + low-pass chroma anchor 3.0, colour
+anchor 0.3: no cast; changes light, contrast, shadow depth and saturation toward camera
+statistics while keeping hues. Shipped: run 4, step 3000 (EMA). Visual check on held-out
+frames in docs/neural_look.jpg; no numeric photorealism score was computed.

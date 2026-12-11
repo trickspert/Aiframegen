@@ -6,7 +6,7 @@ phone, Direct3D 11 compute on PC), and draws them in an overlay that clicks and 
 pass through. It works with Roblox, Minecraft (Java/Bedrock/PojavLauncher), Rocket League,
 Brawl Stars and any other game, and never injects into the game.
 
-* **APK:** [`dist/AeroFrameGen-0.6.0-arm64.apk`](dist/AeroFrameGen-0.6.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
+* **APK:** [`dist/AeroFrameGen-0.7.0-arm64.apk`](dist/AeroFrameGen-0.7.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
 * **Windows .exe:** [`dist/AeroFrameGen-0.1.0-win64.exe`](dist/AeroFrameGen-0.1.0-win64.exe) (Windows 10 2004+ / 11, any DX11 GPU incl. integrated)
 * **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md) (phone), [`docs/PC_PLAN.md`](docs/PC_PLAN.md) (PC)
 
@@ -81,6 +81,19 @@ anything odd. The Hyper Realistic switch uses AI + Aero SR + Photoreal.
   transparent and shows "CAPTURE LOOP" with what to do.
 
 ![Looks and Aero SR on a procedural test scene](docs/looks.png)
+
+**AI realism (0.7.0): a neural network that re-lights the frame toward real photos.** Built after
+Google's HDRNet (real-time on phones): a small CNN looks at a 256x128 copy of each frame and
+predicts a 16x8x8 grid of colour transforms that every pixel then applies (187k weights, about
+40 million multiply-adds per frame, run on the GPU). It was trained here (PyTorch, CPU, 3000 steps)
+adversarially on ~3,000 3D game screenshots and GTA V frames against 848 sunny real street
+photos, with the game's hues anchored so it changes light, contrast and depth but not the art
+style. Because every pixel gets a smooth colour transform, it cannot invent or smear detail and it
+stays steady between frames. It is not DLSS 5: that is a far larger model that also reads the game
+engine's data; this is what fits in an overlay on a phone. Set the strength with the "AI realism"
+slider (Hyper Realistic uses 80 %).
+
+![AI realism on held-out game frames](docs/neural_look.jpg)
 
 The GPU shaders for every pass are checked against the C++ reference: identical motion
 vectors and 99 dB output for the passes, max 1/255 difference for the look and upscaler.
