@@ -16,6 +16,13 @@
 
 namespace aero {
 
+namespace {
+constexpr uint64_t kProbePresents = 180;  // ~1.5 s at 120 Hz
+// Two dark, unusual colours: unlikely in a game, not too bright to look at.
+constexpr int kCodeA[3] = {37, 0, 61};
+constexpr int kCodeB[3] = {0, 61, 37};
+}  // namespace
+
 static int64_t now_ns() {
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -100,6 +107,23 @@ bool Presenter::init(int capW, int capH, std::string* err) {
     if (!create_device(err)) return false;
     afg::Params params;
     if (!eng_.init(ctx_, capW, capH, params, err)) return false;
+    {
+        const VkImageUsageFlags u = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (!ctx_.create_image(1, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, u, markerA_) ||
+            !ctx_.create_image(1, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, u, markerB_))
+            return *err = "marker images", false;
+        VkCommandBuffer cb = ctx_.begin_once();
+        VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        const VkClearColorValue ca{{kCodeA[0] / 255.f, kCodeA[1] / 255.f, kCodeA[2] / 255.f, 1.f}};
+        const VkClearColorValue cb2{{kCodeB[0] / 255.f, kCodeB[1] / 255.f, kCodeB[2] / 255.f, 1.f}};
+        const std::pair<VkImage, const VkClearColorValue*> mk[2] = {{markerA_.img, &ca}, {markerB_.img, &cb2}};
+        for (const auto& [img, col] : mk) {
+            vkx::image_layout(cb, img, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            vkCmdClearColorImage(cb, img, VK_IMAGE_LAYOUT_GENERAL, col, 1, &r);
+        }
+        if (!ctx_.submit_once(cb)) return *err = "marker clear", false;
+    }
 
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ai.commandPool = ctx_.pool;
@@ -148,6 +172,8 @@ void Presenter::shutdown() {
         if (ingestFence_) vkDestroyFence(dev_, ingestFence_, nullptr);
         ingestFence_ = VK_NULL_HANDLE;
         eng_.destroy(ctx_);
+        ctx_.destroy_image(markerA_);
+        ctx_.destroy_image(markerB_);
         ctx_.destroy();  // adopted: frees only the command pool
         vkDestroyDevice(dev_, nullptr);
         dev_ = VK_NULL_HANDLE;
@@ -325,6 +351,7 @@ void Presenter::handle_image() {
             eng_.cmd_estimate(cb, in.prev_slot, in.slot, in.pair, prev);
             eng_.cmd_readback_stats(cb, in.pair);
         }
+        if (probePresents_ > 0 && probePresents_ < kProbePresents && !feedback_) eng_.cmd_probe(cb, in.slot, capW_ / 2, capH_ / 2);
         std::swap(b.srcQueueFamilyIndex, b.dstQueueFamilyIndex);
         b.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -350,6 +377,20 @@ void Presenter::handle_image() {
     c_.ingest_us = uint64_t((done - t0) / 1000);
 
     std::lock_guard<std::mutex> lk(mu_);
+    if (probePresents_ > 0 && probePresents_ < kProbePresents && !feedback_) {
+        const uint32_t px = eng_.read_probe();  // R G B A bytes, little endian
+        auto near = [&](const int* code) {
+            for (int c = 0; c < 3; ++c)
+                if (std::abs(int((px >> (8 * c)) & 0xFF) - code[c]) > 10) return false;
+            return true;
+        };
+        if (near(kCodeA)) probeSeenA_++;
+        if (near(kCodeB)) probeSeenB_++;
+        if (probeSeenA_ >= 2 && probeSeenB_ >= 2) {
+            feedback_ = true;
+            LOGE("capture loop: the capture contains our overlay (whole-screen capture). Generation disabled.");
+        }
+    }
     if (in.estimate && afg::is_duplicate(eng_.read_stats(in.pair).max_zcost)) {  // game did not render a new frame
         store_.discard();
         c_.duplicates++;
@@ -474,6 +515,8 @@ bool Presenter::create_swapchain(std::string* err) {
         ANativeWindow_setFrameRate(outWin_, opt_.refresh_hz, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
     presentPeriodEma_ = 0;
     lastPresentNs_ = 0;
+    probePresents_ = 0;
+    probeSeenA_ = probeSeenB_ = 0;
     update_final_size();
     LOGI("swapchain %ux%u, %u images, format %d, alpha %d", ext.width, ext.height, ic, int(fmt.format), int(alpha));
     return true;
@@ -512,9 +555,10 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
     // the overlay also shows real frames when there is no headroom to generate.
     const afg::PostParams post = post_for(opt_);
     const bool usePost = !post.identity();
+    bool usedPost = false;
     int newestSlot = -1;
     if (usePost && noHeadroom && store_.newest_id()) newestSlot = store_.slot_of(store_.newest_id());
-    if (!opt_.enabled || (noHeadroom && newestSlot < 0) || rs.kind == afg::Resolved::None) {
+    if (feedback_ || !opt_.enabled || (noHeadroom && newestSlot < 0) || rs.kind == afg::Resolved::None) {
         (!opt_.enabled ? c_.paused : noHeadroom ? c_.passthrough : c_.none)++;
         VkClearColorValue clear{};  // fully transparent: the game shows through
         VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -525,7 +569,8 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
         int32_t sw = capW_, sh = capH_;
         if (noHeadroom) {  // post passes on: show the newest real frame, processed
             c_.passthrough++;
-            eng_.cmd_post(cb, newestSlot, post);
+            eng_.cmd_post(cb, newestSlot, post, postHistory_);
+            usedPost = true;
             src = eng_.final_image();
             layer = 0;
             sw = eng_.final_width(), sh = eng_.final_height();
@@ -535,12 +580,14 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
             layer = 0;
             c_.generated++;
             if (usePost) {
-                eng_.cmd_post(cb, -1, post);
+                eng_.cmd_post(cb, -1, post, postHistory_);
+                usedPost = true;
                 src = eng_.final_image();
                 sw = eng_.final_width(), sh = eng_.final_height();
             }
         } else if (usePost) {
-            eng_.cmd_post(cb, rs.slot_a, post);
+            eng_.cmd_post(cb, rs.slot_a, post, postHistory_);
+            usedPost = true;
             src = eng_.final_image();
             layer = 0;
             sw = eng_.final_width(), sh = eng_.final_height();
@@ -564,6 +611,21 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.dstOffsets[1] = {int32_t(scExtent_.width), int32_t(scExtent_.height), 1};
         vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+    }
+    postHistory_ = usedPost ? 0.8f : 0.f;  // steady look grid across refreshes
+    // Capture-loop probe: a flat 160 px square at the centre, code A/B alternating
+    // every 4 refreshes, for the first ~1.5 s of a swapchain.
+    if (++probePresents_ < kProbePresents && !feedback_) {
+        const bool useA = (probePresents_ / 4) % 2 == 0;
+        const int32_t cx = int32_t(scExtent_.width / 2), cy = int32_t(scExtent_.height / 2), hs = 80;
+        VkImageBlit mb{};
+        mb.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        mb.srcOffsets[1] = {1, 1, 1};
+        mb.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        mb.dstOffsets[0] = {std::max(cx - hs, 0), std::max(cy - hs, 0), 0};
+        mb.dstOffsets[1] = {std::min(cx + hs, int32_t(scExtent_.width)), std::min(cy + hs, int32_t(scExtent_.height)), 1};
+        vkCmdBlitImage(cb, useA ? markerA_.img : markerB_.img, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       1, &mb, VK_FILTER_NEAREST);
     }
     vkx::image_layout(cb, dst, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
@@ -648,6 +710,7 @@ Metrics Presenter::metrics(MetricsState& st) const {
         m.arrival = useArrivalTime_;
         m.enabled = opt_.enabled;
     }
+    m.feedback = feedback_;
     m.ingest_ms = float(double(c_.ingest_us.load()) / 1000.0);
     if (dt <= 0.05) return m;
     const double pres = double(std::max<uint64_t>(d[Pres], 1));
@@ -664,6 +727,9 @@ Metrics Presenter::metrics(MetricsState& st) const {
 std::string Presenter::stats() const {
     static MetricsState st;  // the overlay's own interval state
     const Metrics m = metrics(st);
+    if (m.feedback)
+        return "CAPTURE LOOP: Aero is recording its own overlay (whole-screen capture).\n"
+               "Generation is off. Stop, Start again and choose \"A single app\" -> your game.";
     if (!m.valid) return "starting...";
     char buf[448];
     std::snprintf(buf, sizeof buf,
@@ -674,7 +740,7 @@ std::string Presenter::stats() const {
                   m.gen_pct, m.real_pct, m.pass_pct, m.paused_pct, m.early_pct, m.late_pct, m.miss_pct, m.ingest_ms,
                   m.lag_ms, m.arrival ? " (arrival)" : "", m.dup_per_s);
     static const char* kPasses[4] = {"Fast", "Balanced", "Quality", "Hyper"};
-    static const char* kLooks[5] = {"", " | look Natural", " | look Vivid", " | look Cinematic", " | look Hyper-real"};
+    static const char* kLooks[5] = {"", " | look Natural", " | look Vivid", " | look Cinematic", " | look Photoreal"};
     Options o;
     {
         std::lock_guard<std::mutex> lk(mu_);

@@ -22,14 +22,16 @@ struct PostParams {
     float bloom = 0.f;        // glow from highlights
     float bloom_thr = 0.75f;  // highlight threshold for bloom
     float vignette = 0.f;
-    bool needs_grid() const { return clarity != 0.f || hdr != 0.f || bloom != 0.f; }
+    float shadows = 0.f;      // deepen pixels darker than their surroundings (contact-shadow look)
+    float shine = 0.f;        // lift pixels brighter than their surroundings (specular look)
+    bool needs_grid() const { return clarity != 0.f || hdr != 0.f || bloom != 0.f || shadows != 0.f || shine != 0.f; }
     bool identity() const {
         return upscale == 0 && sharpen == 0.f && !needs_grid() && contrast == 0.f && vibrance == 0.f && warmth == 0.f &&
                vignette == 0.f;
     }
 };
 
-// UI presets. 0 Off, 1 Natural, 2 Vivid, 3 Cinematic, 4 Hyper-real.
+// UI presets. 0 Off, 1 Natural, 2 Vivid, 3 Cinematic, 4 Photoreal.
 PostParams look_preset(int look, bool aero_sr);
 
 constexpr int kPostCell = 16;  // grid cell edge in source pixels (local mean, bloom)

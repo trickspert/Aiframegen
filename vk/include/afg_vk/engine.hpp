@@ -52,10 +52,15 @@ public:
     void cmd_synth(VkCommandBuffer cb, int slotA, int slotB, float t, bool debug_tint = false, int pair = 0);
     // Post passes (Aero SR upscale + look) from a ring layer, or from `out` when
     // srcLayer < 0, into final_image() at the size set by ensure_final().
-    void cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostParams& p);
+    // history > 0 blends the look grid with the previous frame's (steadier look, no flicker).
+    void cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostParams& p, float history = 0.f);
     // (Re)creates the post output at w x h. Waits for the device when it changes.
     bool ensure_final(Context& ctx, int w, int h);
     VkImage final_image() const { return final_.img; }
+    // Copy the RGBA8 texel (x, y) of a ring slot to host memory (capture checks);
+    // read it with read_probe() after the submission completed.
+    void cmd_probe(VkCommandBuffer cb, int slot, int x, int y);
+    uint32_t read_probe() const { return probe_.mapped ? *static_cast<const uint32_t*>(probe_.mapped) : 0; }
     int final_width() const { return finalW_; }
     int final_height() const { return finalH_; }
     // Copy a pair's stats to host-visible memory; read after the submit completes.
@@ -101,7 +106,7 @@ private:
     VkDescriptorSet set0_ = VK_NULL_HANDLE, uploadSet_ = VK_NULL_HANDLE;
     Pipe ingest_, down_, search_, median_, synth_, tproj_, postReduce_, post_p_;
     Image final_;
-    Buffer post_;
+    Buffer post_, probe_;
     int finalW_ = 0, finalH_ = 0, postGw_ = 0, postGh_ = 0;
     void write_post_descriptors(Context& ctx);
     bool uploadReady_ = false;

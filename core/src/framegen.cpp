@@ -286,7 +286,9 @@ static inline float smoothstep(float e0, float e1, float x) {
 }
 
 ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField& fl, float t, const Params& p,
-                      SynthStats* stats) {
+                      SynthStats* stats, const SynthHook* hook) {
+    const bool wantAi = p.ai || hook;
+    const AiModel& model = ai_model();
     assert(A.w == B.w && A.h == B.h);
     ImageRGBA8 out(A.w, A.h);
     const bool cut = is_scene_cut(fl, p);
@@ -340,6 +342,25 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
             }
             const float w = smoothstep(p.occ_lo, p.occ_hi, bestErr);
             bool pickB = t >= 0.5f;  // default: temporally nearest side
+            // AI inputs: the other layer's vector and the side-test errors, for every pixel.
+            Vec2 aiO = bestV;
+            float aiEA = 0, aiEB = 0;
+            RGBf altA = ba, altB = bb;
+            if (wantAi) {
+                float od = 0;
+                for (int ci = 0; ci < nc; ++ci) {
+                    const float d = l1(cand[ci].x, cand[ci].y, bestV.x, bestV.y);
+                    if (d > od) od = d, aiO = cand[ci];
+                }
+                if (od >= p.occ_min_sep) {
+                    const float ax = float(x) - t * bestV.x, ay = float(y) - t * bestV.y;
+                    const float bx = float(x) + (1.f - t) * bestV.x, by = float(y) + (1.f - t) * bestV.y;
+                    aiEA = rgb_err(ba, bilinear_rgb(B, ax + aiO.x, ay + aiO.y));
+                    aiEB = rgb_err(bb, bilinear_rgb(A, bx - aiO.x, by - aiO.y));
+                    altA = bilinear_rgb(A, float(x) - t * aiO.x, float(y) - t * aiO.y);
+                    altB = bilinear_rgb(B, float(x) + (1.f - t) * aiO.x, float(y) + (1.f - t) * aiO.y);
+                }
+            }
             if (w > 0.f) {
                 ++fallback;
                 // Occlusion side test. O = candidate most unlike the chosen vector
@@ -366,14 +387,24 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
                 bb = bicubic_rgb(B, float(x) + (1.f - t) * bestV.x, float(y) + (1.f - t) * bestV.y);
             }
             const RGBf& nearest = pickB ? bb : ba;
-            auto mixc = [&](float av, float bv, float nv) {
+            auto mixf = [&](float av, float bv, float nv) {
                 const float blend = av + (bv - av) * t;
-                const float v = blend + (nv - blend) * w;
-                return uint8_t(std::clamp(std::lround(v), 0L, 255L));
+                return blend + (nv - blend) * w;
             };
-            o[0] = mixc(ba.r, bb.r, nearest.r);
-            o[1] = mixc(ba.g, bb.g, nearest.g);
-            o[2] = mixc(ba.b, bb.b, nearest.b);
+            float col[3] = {mixf(ba.r, bb.r, nearest.r), mixf(ba.g, bb.g, nearest.g), mixf(ba.b, bb.b, nearest.b)};
+            if (wantAi) {
+                AiSample s;
+                const uint8_t *pa = A.clamped(x, y), *pb = B.clamped(x, y);
+                const RGBf ca{float(pa[0]), float(pa[1]), float(pa[2])}, cb{float(pb[0]), float(pb[1]), float(pb[2])};
+                const RGBf cs[kAiCand] = {ba, bb, ca, cb, altA, altB, RGBf{col[0], col[1], col[2]}};
+                for (int k = 0; k < kAiCand; ++k) s.cand[k][0] = cs[k].r, s.cand[k][1] = cs[k].g, s.cand[k][2] = cs[k].b;
+                s.t = t, s.w = w, s.err = bestErr, s.eA = aiEA, s.eB = aiEB;
+                if (hook) (*hook)(x, y, s);
+                if (p.ai) ai_blend(model, s, col);
+            }
+            o[0] = uint8_t(std::clamp(std::lround(col[0]), 0L, 255L));
+            o[1] = uint8_t(std::clamp(std::lround(col[1]), 0L, 255L));
+            o[2] = uint8_t(std::clamp(std::lround(col[2]), 0L, 255L));
             o[3] = 255;
         }
     if (stats) {

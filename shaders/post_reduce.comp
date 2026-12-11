@@ -13,6 +13,7 @@ layout(push_constant) uniform PC {
     int gw, gh;
     int rawOff, outOff;
     float bloomThr;
+    float history;     // mode 1: blend with the previous frame's grid (temporal stability), 0 = none
 } pc;
 
 vec3 src_px(int x, int y) { return post_fetch(pc.srcLayer, pc.W, pc.H, x, y); }
@@ -37,6 +38,8 @@ void main() {
                 int x = clamp(c.x + i - 2, 0, pc.gw - 1), y = clamp(c.y + j - 2, 0, pc.gh - 1);
                 s += post[pc.rawOff + y * pc.gw + x] * (w[i] * w[j]);
             }
-        post[pc.outOff + c.y * pc.gw + c.x] = s;
+        int i = pc.outOff + c.y * pc.gw + c.x;
+        if (pc.history > 0.0) s = mix(s, post[i], pc.history);
+        post[i] = s;
     }
 }

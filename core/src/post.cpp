@@ -20,9 +20,9 @@ PostParams look_preset(int look, bool aero_sr) {
             p.clarity = 0.2f, p.hdr = 0.35f, p.contrast = 0.3f, p.vibrance = 0.1f, p.warmth = 0.5f, p.bloom = 0.25f,
             p.vignette = 0.25f;
             break;
-        case 4:  // Hyper-real
-            p.clarity = 0.5f, p.hdr = 0.45f, p.contrast = 0.2f, p.vibrance = 0.3f, p.bloom = 0.12f, p.vignette = 0.1f,
-            p.sharpen = std::max(p.sharpen, 0.45f);
+        case 4:  // Photoreal: local tone mapping + contact-shadow depth + highlight shine, gentle grade
+            p.clarity = 0.2f, p.hdr = 0.4f, p.shadows = 0.5f, p.shine = 0.35f, p.contrast = 0.12f, p.vibrance = 0.2f,
+            p.warmth = 0.15f, p.bloom = 0.1f, p.vignette = 0.08f, p.sharpen = std::max(p.sharpen, 0.3f);
             break;
         default: break;
     }
@@ -169,6 +169,12 @@ ImageRGBA8 post_process(const ImageRGBA8& src, int dw, int dh, const PostParams&
             if (p.hdr != 0.f) {
                 const float gain = std::clamp(1.f + p.hdr * (0.5f - G[3]), 0.6f, 1.6f);
                 c = {c.r * gain, c.g * gain, c.b * gain};
+            }
+            if (p.shadows != 0.f || p.shine != 0.f) {
+                const float L = lum(c), d = L - G[3];
+                const float k = 1.f - p.shadows * std::clamp(-2.f * d, 0.f, 0.6f);
+                const float s = p.shine * std::max(d, 0.f) * L;
+                c = {c.r * k + s, c.g * k + s, c.b * k + s};
             }
             c = {sat01(c.r), sat01(c.g), sat01(c.b)};
             if (p.contrast != 0.f) {

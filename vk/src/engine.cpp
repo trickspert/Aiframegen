@@ -49,11 +49,12 @@ struct PcTproj {
 };
 struct PcPostReduce {
     int mode, W, H, srcLayer, gw, gh, rawOff, outOff;
-    float bloomThr;
+    float bloomThr, history;
 };
 struct PcPost {
     int W, H, DW, DH, srcLayer, upscale, grid, gw, gh, gridOff;
     float sharpen, clarity, hdr, contrast, vibrance, warmth, bloom, vignette;
+    float shadows, shine;
 };
 struct PcMedian {
     int lw, lh, gw, gh, offA, offB, inOff, outOff;
@@ -153,6 +154,9 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     postGh_ = (H_ + afg::kPostCell - 1) / afg::kPostCell;
     if (!ctx.create_buffer(VkDeviceSize(postGw_) * postGh_ * 16 * 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, dl, post_))
         return fail("post buffer");
+    if (!ctx.create_buffer(16, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, probe_))
+        return fail("probe buffer");
     finalW_ = W_, finalH_ = H_;
     if (!ctx.create_image(W_, H_, 1, fmt, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, final_))
         return fail("final image");
@@ -270,6 +274,7 @@ void FrameGenEngine::destroy(Context& ctx) {
     ctx.destroy_image(upload_);
     ctx.destroy_image(final_);
     ctx.destroy_buffer(post_);
+    ctx.destroy_buffer(probe_);
     ctx.destroy_buffer(pyr_);
     ctx.destroy_buffer(flow_);
     ctx.destroy_buffer(stats_);
@@ -429,6 +434,16 @@ void FrameGenEngine::write_post_descriptors(Context& ctx) {
     vkUpdateDescriptorSets(ctx.device, 3, w, 0, nullptr);
 }
 
+void FrameGenEngine::cmd_probe(VkCommandBuffer cb, int slot, int x, int y) {
+    barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    VkBufferImageCopy reg{};
+    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, uint32_t(slot), 1};
+    reg.imageOffset = {std::clamp(x, 0, W_ - 1), std::clamp(y, 0, H_ - 1), 0};
+    reg.imageExtent = {1, 1, 1};
+    vkCmdCopyImageToBuffer(cb, ring_.img, VK_IMAGE_LAYOUT_GENERAL, probe_.buf, 1, &reg);
+    barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+}
+
 bool FrameGenEngine::ensure_final(Context& ctx, int w, int h) {
     if (w == finalW_ && h == finalH_ && final_.img) return true;
     vkDeviceWaitIdle(ctx.device);  // the descriptor set may be referenced by pending work
@@ -445,7 +460,7 @@ bool FrameGenEngine::ensure_final(Context& ctx, int w, int h) {
     return true;
 }
 
-void FrameGenEngine::cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostParams& p) {
+void FrameGenEngine::cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostParams& p, float history) {
     // Sources were written by compute (ingest/synth); the previous frame's final
     // image may still be read by the transfer that copied it to the swapchain.
     barrier(cb, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT, kCS, kRW);
@@ -453,7 +468,7 @@ void FrameGenEngine::cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostP
     const bool grid = p.needs_grid();
     const int cells = postGw_ * postGh_;
     if (grid) {
-        PcPostReduce r{0, W_, H_, srcLayer, postGw_, postGh_, 0, cells, p.bloom_thr};
+        PcPostReduce r{0, W_, H_, srcLayer, postGw_, postGh_, 0, cells, p.bloom_thr, std::clamp(history, 0.f, 0.95f)};
         dispatch(cb, postReduce_, &r, sizeof(r), postGw_, postGh_);
         cs_barrier(cb);
         r.mode = 1;
@@ -461,7 +476,7 @@ void FrameGenEngine::cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostP
         cs_barrier(cb);
     }
     PcPost pp{W_, H_, finalW_, finalH_, srcLayer, p.upscale, grid ? 1 : 0, postGw_, postGh_, cells,
-              p.sharpen, p.clarity, p.hdr, p.contrast, p.vibrance, p.warmth, p.bloom, p.vignette};
+              p.sharpen, p.clarity, p.hdr, p.contrast, p.vibrance, p.warmth, p.bloom, p.vignette, p.shadows, p.shine};
     dispatch(cb, post_p_, &pp, sizeof(pp), finalW_, finalH_);
     barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);

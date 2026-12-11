@@ -19,7 +19,7 @@ else()
 endif()
 
 # ---- portable core (CPU reference + pacer) ----
-add_library(afg_core STATIC core/src/framegen.cpp core/src/pacer.cpp core/src/post.cpp)
+add_library(afg_core STATIC core/src/framegen.cpp core/src/pacer.cpp core/src/post.cpp core/src/ai.cpp)
 target_include_directories(afg_core PUBLIC core/include)
 
 # ---- Vulkan engine (shared with Android) ----
@@ -72,3 +72,8 @@ if(AFG_BUILD_TESTS)
     endif()
   endif()
 endif()
+
+# AI blend model: dataset generator / evaluator (see tools/train_ai.py)
+add_executable(afg_aidata tools/afg_aidata.cpp)
+target_link_libraries(afg_aidata PRIVATE afg_core)
+target_include_directories(afg_aidata PRIVATE tests)

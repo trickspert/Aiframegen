@@ -260,7 +260,7 @@ public class MainActivity extends Activity {
         TextView t = Ui.text(this, "HYPER REALISTIC", 18, Ui.CYAN, Ui.BOLD);
         t.setLetterSpacing(0.08f);
         titles.addView(t);
-        titles.addView(Ui.text(this, "Every quality pass + Aero SR upscaling + realistic look", 12, Ui.SUB, null));
+        titles.addView(Ui.text(this, "Every quality pass + Aero SR upscaling + Photoreal lighting", 12, Ui.SUB, null));
         head.addView(titles, Ui.weight(1));
         hyperSwitch = new Switch(this);
         styleSwitch(hyperSwitch);
@@ -298,7 +298,7 @@ public class MainActivity extends Activity {
         });
         card.addView(upscalerSeg);
         label(card, "Look");
-        lookSeg = new Segmented(this, new String[] {"Off", "Natural", "Vivid", "Cinema", "Hyper"}, Prefs.look(this), i -> {
+        lookSeg = new Segmented(this, new String[] {"Off", "Natural", "Vivid", "Cinema", "Photo"}, Prefs.look(this), i -> {
             p.edit().putInt(Prefs.LOOK, i).apply();
             syncHyper();
             Engine.applyOptions(this);
@@ -357,7 +357,9 @@ public class MainActivity extends Activity {
         syncing = false;
         preview.update(Prefs.look(this), Prefs.lookStrength(this) / 100f, Prefs.sharpenValue(this));
         String[] passCost = {"lightest", "standard", "about 2x synth cost", "about 2x synth + temporal motion"};
-        String s = "Passes: " + passCost[Prefs.passes(this)];
+        String[] lookInfo = {"", " · Natural: gentle local contrast", " · Vivid: punchy colour", " · Cinema: film grade, warm, bloom",
+                " · Photoreal: local tone mapping, contact-shadow depth, highlight shine, steady over time"};
+        String s = "Passes: " + passCost[Prefs.passes(this)] + lookInfo[Prefs.look(this)];
         if (Prefs.upscaler(this) == 1) s += " · Aero SR renders at screen resolution";
         if (Prefs.look(this) != 0 || Prefs.upscaler(this) == 1)
             s += " · post passes also apply when the game already matches your refresh rate";
@@ -582,6 +584,13 @@ public class MainActivity extends Activity {
         pauseChip.setText(paused ? "Resume" : "Pause");
 
         float[] m = Engine.metrics();
+        if (m != null && m.length > 12 && m[12] > 0.5f) {
+            heroHint.setText("Capture loop detected: Aero was recording its own overlay. Stop, start again and choose "
+                    + "“A single app” → your game (not the entire screen).");
+            heroHint.setTextColor(Ui.RED);
+        } else {
+            heroHint.setTextColor(Ui.SUB);
+        }
         gauge.update(m, Prefs.refresh(this));
         boolean live = m != null && m[11] > 0.5f;
         lagTile.setText(live ? Math.round(m[8]) + " ms" : "--");

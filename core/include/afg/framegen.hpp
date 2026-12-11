@@ -14,8 +14,10 @@
 //     fall back toward the temporally nearest frame where mismatch stays high
 //     (occlusion), and duplicate the nearest frame on scene cuts.
 #pragma once
+#include <functional>
 #include <vector>
 
+#include "afg/ai.hpp"
 #include "afg/image.hpp"
 #include "afg/params.hpp"
 
@@ -77,8 +79,10 @@ struct SynthStats {
     double fallback_fraction = 0;  // share of pixels with any occlusion fallback weight
 };
 
+// hook (optional): called for every pixel with the AI model's inputs (dataset tool).
+using SynthHook = std::function<void(int x, int y, const AiSample& s)>;
 ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField& flowL0, float t,
-                      const Params& p, SynthStats* stats = nullptr);
+                      const Params& p, SynthStats* stats = nullptr, const SynthHook* hook = nullptr);
 
 // --- Convenience wrapper ----------------------------------------------------
 class CpuFrameGen {

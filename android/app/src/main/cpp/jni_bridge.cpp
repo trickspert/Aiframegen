@@ -91,10 +91,11 @@ jfloatArray nMetrics(JNIEnv* env, jclass, jlong h) {
     static aero::MetricsState st;  // the app screen's own interval state
     aero::Metrics m;
     if (h) m = P(h)->metrics(st);
-    const jfloat v[12] = {m.game_fps, m.out_fps,  m.panel_hz,       m.gen_pct,          m.real_pct,      m.pass_pct,
-                          m.paused_pct, m.ingest_ms, m.lag_ms, float(m.lock), m.enabled ? 1.f : 0.f, m.valid ? 1.f : 0.f};
-    jfloatArray a = env->NewFloatArray(12);
-    if (a) env->SetFloatArrayRegion(a, 0, 12, v);
+    const jfloat v[13] = {m.game_fps, m.out_fps,  m.panel_hz,       m.gen_pct,          m.real_pct,      m.pass_pct,
+                          m.paused_pct, m.ingest_ms, m.lag_ms, float(m.lock), m.enabled ? 1.f : 0.f, m.valid ? 1.f : 0.f,
+                          m.feedback ? 1.f : 0.f};
+    jfloatArray a = env->NewFloatArray(13);
+    if (a) env->SetFloatArrayRegion(a, 0, 13, v);
     return a;
 }
 

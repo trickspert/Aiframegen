@@ -35,7 +35,7 @@ struct Options {
     int anti_ghost = 0;      // 0 normal, 1 strong (show one frame instead of blending earlier)
     int quality = 1;         // frame generation passes: 0 fast, 1 balanced, 2 quality, 3 hyper
     int upscaler = 0;        // 0 bilinear stretch, 1 Aero SR (to the screen's resolution)
-    int look = 0;            // 0 off, 1 natural, 2 vivid, 3 cinematic, 4 hyper-real
+    int look = 0;            // 0 off, 1 natural, 2 vivid, 3 cinematic, 4 photoreal
     float look_strength = 1.f;  // scales every look effect (0..1.5)
     float sharpen = -1.f;       // <0: preset value, else 0..1
 };
@@ -50,6 +50,7 @@ struct Metrics {
     float ingest_ms = 0, lag_ms = 0, dup_per_s = 0, early_pct = 0, late_pct = 0, miss_pct = 0;
     int lock = 0;
     bool enabled = true, arrival = false, valid = false;
+    bool feedback = false;  // capture sees our own overlay (whole-screen capture): generation disabled
 };
 struct MetricsState {
     int64_t t = 0;
@@ -126,6 +127,15 @@ private:
     double tsOffsetEma_ = 0;  // arrival - capture timestamp, ns (diagnostics + timebase check)
     bool useArrivalTime_ = false;
     int lastPair_ = -1;            // pair of the newest committed estimate (temporal predictors)
+    // Capture-loop guard. With whole-screen capture the overlay is captured too and
+    // every frame would be built from our own previous output (it degenerates into
+    // noise). For the first second we draw two alternating codes at the centre and
+    // look for them in the captured frames.
+    vkx::Image markerA_, markerB_;
+    uint64_t probePresents_ = 0;  // presents since the swapchain was created
+    int probeSeenA_ = 0, probeSeenB_ = 0;
+    std::atomic<bool> feedback_{false};
+    float postHistory_ = 0.f;  // 0 until the post grid holds a previous frame
     double presentPeriodEma_ = 0;  // measured refresh period of the output, ns
     int64_t lastPresentNs_ = 0;
     Options opt_;

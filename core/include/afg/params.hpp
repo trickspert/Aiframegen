@@ -35,6 +35,7 @@ struct Params {
     float temporal_cap = 0.01f;   // smoothness penalty cap for those temporal predictors
     int qpel = 0;                 // extra quarter-pixel refinement after the half-pixel pass
     int synth_radius = 1;         // synth candidates: bilinear + (2r+1)^2 nearest blocks (r = 1 or 2)
+    int ai = 0;                   // final mix by the learned per-pixel model (afg/ai.hpp)
 };
 
 // Named presets for the UI: 0 Fast, 1 Balanced (classic), 2 Quality, 3 Hyper.

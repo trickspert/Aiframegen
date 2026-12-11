@@ -6,7 +6,7 @@ phone, Direct3D 11 compute on PC), and draws them in an overlay that clicks and 
 pass through. It works with Roblox, Minecraft (Java/Bedrock/PojavLauncher), Rocket League,
 Brawl Stars and any other game, and never injects into the game.
 
-* **APK:** [`dist/AeroFrameGen-0.5.0-arm64.apk`](dist/AeroFrameGen-0.5.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
+* **APK:** [`dist/AeroFrameGen-0.5.1-arm64.apk`](dist/AeroFrameGen-0.5.1-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
 * **Windows .exe:** [`dist/AeroFrameGen-0.1.0-win64.exe`](dist/AeroFrameGen-0.1.0-win64.exe) (Windows 10 2004+ / 11, any DX11 GPU incl. integrated)
 * **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md) (phone), [`docs/PC_PLAN.md`](docs/PC_PLAN.md) (PC)
 
@@ -52,12 +52,22 @@ One switch in the app turns on three groups of extra passes, and each group can 
   kernel + contrast-limited sharpening (2x test: 39.4 dB vs 35.8 dB for plain stretching).
   It is spatial (closer to FSR 1 than to DLSS SR): an overlay has no jittered render history.
   Pair it with 50 % or 67 % capture to save GPU and keep the picture sharp.
-* **Look**: Natural / Vivid / Cinematic / Hyper-real. Local tone mapping ("HDR look") with an
+* **Look**: Natural / Vivid / Cinematic / Photoreal. Photoreal is inspired by what NVIDIA describes
+  for DLSS 5 (deeper contact shadows, lit highlights, temporally stable result, intensity control),
+  done from the picture alone: local tone mapping, contact-shadow depth (pixels darker than their
+  surroundings get deeper), highlight shine, a gentle grade, and a look grid blended over time so it
+  does not flicker. DLSS 5 itself is a neural renderer that uses the game engine's data; an overlay
+  cannot relight geometry it cannot see. Local tone mapping ("HDR look") with an
   edge-aware local mean (no halos around dark objects on bright sky), clarity, filmic contrast,
   vibrance, warmth, bloom and vignette, plus Strength and Sharpness sliders and a drag-to-compare
   preview in the app. It changes contrast and colour; it cannot add detail the game did not draw.
 * With Aero SR or a look on, the overlay also shows (processed) real frames when the game
   already runs at your refresh rate, so the look stays on all the time.
+* **Pick "A single app" when Android asks what to share.** With "Entire screen" the capture
+  records Aero's own overlay and every frame is rebuilt from the previous output (0.5.0 turned
+  that into black/white noise). Since 0.5.1 Aero checks this for ~1.5 s after Start (a small dark
+  square flickers in the centre); if it sees its own square in the capture it turns the overlay
+  transparent and shows "CAPTURE LOOP" with what to do.
 
 ![Looks and Aero SR on a procedural test scene](docs/looks.png)
 
