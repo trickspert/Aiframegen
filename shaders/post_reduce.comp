@@ -1,0 +1,42 @@
+#version 450
+// Look filter preparation: per 16x16 source cell (bloom r, g, b, mean luma),
+// then a 5x5 binomial blur. Mirrors afg::post_grid.
+//   mode 0: reduce source -> region raw    mode 1: blur raw -> region out
+#extension GL_GOOGLE_include_directive : require
+#include "post_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {
+    int mode;
+    int W, H;          // source size
+    int srcLayer;      // ring layer, or -1 for the generated frame
+    int gw, gh;
+    int rawOff, outOff;
+    float bloomThr;
+} pc;
+
+vec3 src_px(int x, int y) { return post_fetch(pc.srcLayer, pc.W, pc.H, x, y); }
+
+void main() {
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (c.x >= pc.gw || c.y >= pc.gh) return;
+    if (pc.mode == 0) {
+        float inv = 1.0 / max(1.0 - pc.bloomThr, 1e-3);
+        vec4 s = vec4(0.0);
+        for (int j = 0; j < 16; ++j)
+            for (int i = 0; i < 16; ++i) {
+                vec3 q = src_px(c.x * 16 + i, c.y * 16 + j);
+                s += vec4(max(q - pc.bloomThr, vec3(0.0)) * inv, post_lum(q));
+            }
+        post[pc.rawOff + c.y * pc.gw + c.x] = s * (1.0 / 256.0);
+    } else {
+        const float w[5] = float[5](1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0);
+        vec4 s = vec4(0.0);
+        for (int j = 0; j < 5; ++j)
+            for (int i = 0; i < 5; ++i) {
+                int x = clamp(c.x + i - 2, 0, pc.gw - 1), y = clamp(c.y + j - 2, 0, pc.gh - 1);
+                s += post[pc.rawOff + y * pc.gw + x] * (w[i] * w[j]);
+            }
+        post[pc.outOff + c.y * pc.gw + c.x] = s;
+    }
+}

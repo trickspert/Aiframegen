@@ -49,8 +49,20 @@ float block_cost_int(const Plane& A, const Plane& B, int bx, int by, int ux, int
 float block_cost_bilinear(const Plane& A, const Plane& B, int bx, int by, float ux, float uy);
 
 FlowField search_coarsest(const Plane& A, const Plane& B, const Params& p);
-FlowField refine_level(const Plane& A, const Plane& B, const FlowField& parent, const Params& p);
-FlowField subpixel_refine(const Plane& A, const Plane& B, const FlowField& f, const Params& p);
+// Temporal predictors: the previous pair's final L0 field and its forward
+// projection (project_flow), both sampled at the block's L0 position.
+struct TemporalPred {
+    const FlowField* prev = nullptr;          // L0 grid, same size as this pair's L0 grid
+    const std::vector<uint32_t>* keys = nullptr;
+};
+constexpr uint32_t kNoKey = 0xFFFFFFFFu;
+// Splat every block of `prev` to where its motion carries it one source interval
+// later (2 x half-motion). Collisions keep the better-matched (lower SAD) block;
+// key = quantised cost << 20 | block index, so CPU and GPU agree bit for bit.
+std::vector<uint32_t> project_flow(const FlowField& prev);
+FlowField refine_level(const Plane& A, const Plane& B, const FlowField& parent, const Params& p,
+                       const TemporalPred* tp = nullptr, int level = 0);
+FlowField subpixel_refine(const Plane& A, const Plane& B, const FlowField& f, const Params& p, float step = 0.5f);
 FlowField vector_median(const Plane& A, const Plane& B, const FlowField& f, const Params& p);
 float mean_cost(const FlowField& f);
 constexpr float kSceneEps = 0.002f;
@@ -73,8 +85,9 @@ class CpuFrameGen {
 public:
     explicit CpuFrameGen(Params p = {}) : p_(p) {}
 
-    // Estimate motion between A (earlier) and B (later).
-    void estimate(const ImageRGBA8& A, const ImageRGBA8& B);
+    // Estimate motion between A (earlier) and B (later). `prev`: final field of the
+    // previous pair (ending at A), used when p.temporal is set.
+    void estimate(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField* prev = nullptr);
     // Generate the frame at 0 < t < 1 between A and B.
     ImageRGBA8 generate(float t, SynthStats* stats = nullptr) const;
 

@@ -1,11 +1,14 @@
 // GPU vs CPU parity: the Vulkan engine must produce the same motion field and
 // (near) the same pixels as the CPU reference, on the same inputs.
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <string>
 
 #include "afg/framegen.hpp"
 #include "afg/pacer.hpp"
+#include "afg/post.hpp"
 #include "afg_vk/context.hpp"
 #include "afg_vk/engine.hpp"
 #include "check.hpp"
@@ -65,6 +68,95 @@ TEST(gpu_matches_cpu_odd_size_multi_phase) {
     s.bg_vx = -20;
     s.bg_vy = 9;
     parity(s, 0.25f, 45.0);
+}
+
+// Quality presets (quarter-pel + 5x5 synth candidates) on GPU == CPU.
+TEST(gpu_matches_cpu_quality_preset) {
+    Scene s;
+    s.bg_vx = 0.6f, s.bg_vy = 0.3f, s.fg_vx = 1.3f, s.fg_vy = -0.7f;  // sub-pixel motion: qpel matters
+    parity(s, 0.5f, 45.0, preset_params(2));
+    parity(Scene{}, 0.5f, 45.0, preset_params(2));
+}
+
+// Hyper: temporal predictors from the previous pair (projected on the GPU with
+// atomics) must give the CPU's field exactly, over a 3-frame sequence.
+TEST(gpu_matches_cpu_hyper_temporal_sequence) {
+    for (int which = 0; which < 2; ++which) {
+        Scene s;
+        if (which == 0) s.bg_vx = 0, s.bg_vy = 0, s.fg_vx = 20, s.fg_vy = 0;  // object over a still background
+        else s.bg_vx = 15, s.bg_vy = -7, s.fg_vx = -30, s.fg_vy = 14;         // fast object against moving bg
+        const Params prm = preset_params(3);
+        const auto Z = render(s, -1.f), A = render(s, 0.f), B = render(s, 1.f), gt = render(s, 0.5f);
+        CpuFrameGen cpu(prm);
+        cpu.estimate(Z, A);
+        const FlowField prev = cpu.flow();
+        cpu.estimate(A, B, &prev);
+        const auto cpuOut = cpu.generate(0.5f);
+        CpuFrameGen classic;
+        classic.estimate(A, B);
+        const double classicDb = psnr(classic.generate(0.5f), gt, 4);
+
+        vkx::FrameGenEngine eng;
+        std::string err;
+        CHECK_MSG(eng.init(*g_ctx, s.w, s.h, prm, &err), "%s", err.c_str());
+        CHECK(eng.upload(*g_ctx, 3, Z));
+        CHECK(eng.upload(*g_ctx, 1, A));
+        CHECK(eng.upload(*g_ctx, 2, B));
+        ImageRGBA8 tmp, gpuOut;
+        CHECK(eng.run(*g_ctx, 3, 1, 0.5f, tmp, false, 2, -1));  // pair 2: Z->A
+        CHECK(eng.run(*g_ctx, 1, 2, 0.5f, gpuOut, true, 0, 2));  // pair 0: A->B, temporal from pair 2
+        FlowField gf;
+        CHECK(eng.download_flow(*g_ctx, gf, 0));
+        int same = 0;
+        const FlowField& cf = cpu.flow();
+        for (size_t i = 0; i < cf.u.size(); ++i)
+            if (std::fabs(cf.u[i].x - gf.u[i].x) < 1e-4f && std::fabs(cf.u[i].y - gf.u[i].y) < 1e-4f) ++same;
+        const double agree = double(same) / double(cf.u.size());
+        const double gvc = psnr(gpuOut, cpuOut), gvt = psnr(gpuOut, gt, 4);
+        std::printf("  %s: vectors agree %.1f%%, gpu-vs-cpu %.2f dB, hyper %.2f dB vs classic %.2f dB\n",
+                    which == 0 ? "still bg" : "fast obj", 100.0 * agree, gvc, gvt, classicDb);
+        CHECK(agree > 0.999);
+        CHECK(gvc > 45.0);
+        CHECK(gvt > classicDb + 0.5);
+        eng.destroy(*g_ctx);
+    }
+}
+
+// Post passes (Aero SR upscale + every look preset) on GPU == CPU, from a ring
+// layer and from the generated frame.
+TEST(gpu_post_matches_cpu) {
+    Scene s;
+    s.w = 200, s.h = 120;
+    const auto A = render(s, 0.f), B = render(s, 1.f);
+    vkx::FrameGenEngine eng;
+    std::string err;
+    CHECK_MSG(eng.init(*g_ctx, s.w, s.h, Params{}, &err), "%s", err.c_str());
+    CHECK(eng.upload(*g_ctx, 1, A));
+    CHECK(eng.upload(*g_ctx, 2, B));
+    ImageRGBA8 gen;
+    CHECK(eng.run(*g_ctx, 1, 2, 0.5f, gen));
+    struct Case {
+        int look;
+        bool sr;
+        int dw, dh;
+        int layer;
+    } cases[] = {{0, false, 200, 120, 1}, {0, true, 300, 180, 1}, {1, false, 200, 120, -1}, {2, true, 333, 201, 2},
+                 {3, true, 300, 180, -1}, {4, true, 400, 240, 1}};
+    for (const Case& c : cases) {
+        const PostParams pp = look_preset(c.look, c.sr);
+        const ImageRGBA8& src = c.layer < 0 ? gen : (c.layer == 1 ? A : B);
+        const ImageRGBA8 cpu = post_process(src, c.dw, c.dh, pp);
+        ImageRGBA8 gpu;
+        CHECK(eng.post(*g_ctx, c.layer, pp, c.dw, c.dh, gpu));
+        int maxd = 0;
+        for (size_t i = 0; i < cpu.px.size(); ++i) maxd = std::max(maxd, std::abs(int(cpu.px[i]) - int(gpu.px[i])));
+        const double db = psnr(gpu, cpu);
+        std::printf("  look %d sr %d %dx%d from %s: gpu-vs-cpu %.2f dB, max diff %d\n", c.look, c.sr ? 1 : 0, c.dw, c.dh,
+                    c.layer < 0 ? "generated" : "ring", db, maxd);
+        CHECK(db > 50.0);
+        CHECK(maxd <= 2);
+    }
+    eng.destroy(*g_ctx);
 }
 
 TEST(gpu_pairs_and_stats_readback) {

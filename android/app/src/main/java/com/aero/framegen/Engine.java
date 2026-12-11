@@ -55,7 +55,8 @@ final class Engine {
 
     static synchronized void applyOptions(Context c) {
         if (handle != 0)
-            NativeBridge.nativeSetOptions(handle, Prefs.enabled(c), Prefs.tint(c), Prefs.refresh(c), Prefs.antiGhost(c));
+            NativeBridge.nativeSetOptions(handle, Prefs.enabled(c), Prefs.tint(c), Prefs.refresh(c), Prefs.antiGhost(c),
+                    Prefs.passes(c), Prefs.upscaler(c), Prefs.look(c), Prefs.lookStrength(c) / 100f, Prefs.sharpenValue(c));
     }
 
     /** Live numbers for the app screen, or null when not running. */

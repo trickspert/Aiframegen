@@ -1,0 +1,51 @@
+#version 450
+// Temporal predictor preparation (Hyper quality). Splats every block of the
+// previous pair's final L0 field to where its motion carries it one source
+// interval later, keeping the best-matched block on collisions, then resolves
+// the winner into (vx, vy, 1, 0) entries that search.comp reads as predictors.
+// Mirrors afg::project_flow: key = quantised cost << 20 | block index.
+//   mode 0: clear keys   mode 1: splat   mode 2: resolve keys -> vectors
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+
+// The flow buffer viewed as raw words (vec4 entry i = words 4i..4i+3).
+layout(std430, set = 0, binding = 2) buffer FlowU { uint flowu[]; };
+
+layout(push_constant) uniform PC {
+    int mode;
+    int g0w, g0h;
+    int prevOff, keyOff;
+} pc;
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    int n = pc.g0w * pc.g0h;
+    if (i >= n) return;
+    if (pc.mode == 0) {
+        flowu[4 * (pc.keyOff + i)] = 0xFFFFFFFFu;
+    } else if (pc.mode == 1) {
+        int bx = i % pc.g0w, by = i / pc.g0w;
+        int e = 4 * (pc.prevOff + i);
+        vec2 u = vec2(uintBitsToFloat(flowu[e]), uintBitsToFloat(flowu[e + 1]));
+        float cost = uintBitsToFloat(flowu[e + 2]);
+        int tx = bx + int(floor(u.x * 0.25 + 0.5)), ty = by + int(floor(u.y * 0.25 + 0.5));
+        if (tx < 0 || ty < 0 || tx >= pc.g0w || ty >= pc.g0h) return;
+        uint q = min(uint(max(cost, 0.0) * 4096.0), 4095u);
+        atomicMin(flowu[4 * (pc.keyOff + ty * pc.g0w + tx)], (q << 20) | uint(i));
+    } else {
+        int e = 4 * (pc.keyOff + i);
+        uint key = flowu[e];
+        if (key == 0xFFFFFFFFu) {
+            flowu[e] = 0u;
+            flowu[e + 1] = 0u;
+            flowu[e + 2] = 0u;  // valid = 0.0
+            flowu[e + 3] = 0u;
+        } else {
+            int s = 4 * (pc.prevOff + int(key & 0xFFFFFu));
+            flowu[e] = flowu[s];
+            flowu[e + 1] = flowu[s + 1];
+            flowu[e + 2] = floatBitsToUint(1.0);
+            flowu[e + 3] = 0u;
+        }
+    }
+}

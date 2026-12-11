@@ -43,7 +43,8 @@ public:
     void ingest(ID3D11ShaderResourceView* src, int slot);
     // Motion between slots a (earlier) and b (later) into `pair`; queues a
     // stats copy that read_stats() returns once the GPU is done.
-    void estimate(int a, int b, int pair);
+    // prevPair: pair whose motion ends at slot a (temporal predictors), or -1.
+    void estimate(int a, int b, int pair, int prevPair = -1);
     void synth(int a, int b, float t, bool tint, int pair);
     // wait=false returns valid=false while the GPU has not finished.
     Stats read_stats(int pair, bool wait);
@@ -55,6 +56,7 @@ public:
     int height() const { return H_; }
     const afg::Params& params() const { return p_; }
     void set_occlusion(float lo, float hi) { p_.occ_lo = lo, p_.occ_hi = hi; }
+    void set_params(const afg::Params& p) { p_ = p; }
 
     // Synchronous helpers (self-test).
     bool upload(int slot, const afg::ImageRGBA8& img);
@@ -80,7 +82,7 @@ private:
     ComPtr<ID3D11UnorderedAccessView> pyrUav_, flowUav_, statsUav_;
     ComPtr<ID3D11Buffer> statsStaging_[kPairs];
     bool statsPending_[kPairs] = {};
-    Shader ingest_, down_, search_, median_, synth_;
+    Shader ingest_, down_, search_, median_, synth_, tproj_;
 
     bool make_shader(const char* name, const char* src, const std::wstring& cache_dir, Shader& out, std::string* err);
     void bind(bool ingest, ID3D11ShaderResourceView* src);

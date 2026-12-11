@@ -21,6 +21,15 @@ const uint32_t kMedian[] = {
 const uint32_t kSynth[] = {
 #include "synth.spv.inc"
 };
+const uint32_t kTproj[] = {
+#include "tproj.spv.inc"
+};
+const uint32_t kPostReduce[] = {
+#include "post_reduce.spv.inc"
+};
+const uint32_t kPost[] = {
+#include "post.spv.inc"
+};
 
 // Push-constant blocks; field order must match the shaders exactly.
 struct PcIngest {
@@ -31,7 +40,20 @@ struct PcDown {
 };
 struct PcSearch {
     int mode, lw, lh, gw, gh, offA, offB, inOff, pgw, pgh, outOff, radius;
-    float lambda, mu, lambdaCap;
+    float lambda, mu, lambdaCap, step;
+    int prevOff, keyOff, g0w, g0h, level, temporal;
+    float temporalCap;
+};
+struct PcTproj {
+    int mode, g0w, g0h, prevOff, keyOff;
+};
+struct PcPostReduce {
+    int mode, W, H, srcLayer, gw, gh, rawOff, outOff;
+    float bloomThr;
+};
+struct PcPost {
+    int W, H, DW, DH, srcLayer, upscale, grid, gw, gh, gridOff;
+    float sharpen, clarity, hdr, contrast, vibrance, warmth, bloom, vignette;
 };
 struct PcMedian {
     int lw, lh, gw, gh, offA, offB, inOff, outOff;
@@ -45,6 +67,7 @@ struct PcSynth {
     int debugTint;
     int statsBase;
     int sharp;
+    int synthRadius;
 };
 static_assert(sizeof(PcSynth) <= 128 && sizeof(PcSearch) <= 128, "push constants exceed guaranteed 128 bytes");
 
@@ -101,7 +124,7 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
             flowOff_.push_back(flowTotal);
             flowTotal += gdims_[l].w * gdims_[l].h;
         }
-    for (int k = 0; k < 2; ++k) {  // subpel + final, both on the L0 grid
+    for (int k = 0; k < 3; ++k) {  // subpel + final + temporal projection, all on the L0 grid
         flowOff_.push_back(flowTotal);
         flowTotal += gdims_[0].w * gdims_[0].h;
     }
@@ -126,6 +149,13 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     if (!ctx.create_buffer(VkDeviceSize(kStatsWords) * 4 * kPairs, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, statsHost_))
         return fail("stats readback buffer");
+    postGw_ = (W_ + afg::kPostCell - 1) / afg::kPostCell;
+    postGh_ = (H_ + afg::kPostCell - 1) / afg::kPostCell;
+    if (!ctx.create_buffer(VkDeviceSize(postGw_) * postGh_ * 16 * 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, dl, post_))
+        return fail("post buffer");
+    finalW_ = W_, finalH_ = H_;
+    if (!ctx.create_image(W_, H_, 1, fmt, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, final_))
+        return fail("final image");
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
@@ -133,16 +163,19 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     if (vkCreateSampler(ctx.device, &sci, nullptr, &sampler_) != VK_SUCCESS) return fail("sampler");
 
     const VkShaderStageFlags cs = VK_SHADER_STAGE_COMPUTE_BIT;
-    VkDescriptorSetLayoutBinding b0[6] = {
+    VkDescriptorSetLayoutBinding b0[9] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, cs, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr},
         {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr},
         {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr},
         {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, cs, nullptr},
         {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, cs, nullptr},
+        {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, cs, nullptr},   // final (post output)
+        {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr},  // post grid
+        {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, cs, nullptr},  // out, sampled by post
     };
     VkDescriptorSetLayoutCreateInfo dl0{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dl0.bindingCount = 6;
+    dl0.bindingCount = 9;
     dl0.pBindings = b0;
     if (vkCreateDescriptorSetLayout(ctx.device, &dl0, nullptr, &set0Layout_) != VK_SUCCESS) return fail("set0 layout");
     VkDescriptorSetLayoutBinding b1 = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, cs, nullptr};
@@ -160,9 +193,9 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     plci.pPushConstantRanges = &pcr;
     if (vkCreatePipelineLayout(ctx.device, &plci, nullptr, &layout_) != VK_SUCCESS) return fail("pipeline layout");
 
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 + 64},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 + 64},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     dpci.maxSets = 1 + 64;
@@ -197,16 +230,20 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
     w[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     w[5].pImageInfo = &ringStore;
     vkUpdateDescriptorSets(ctx.device, 6, w, 0, nullptr);
+    write_post_descriptors(ctx);
 
     if (!make_pipeline(ctx, kIngest, sizeof(kIngest), ingest_) || !make_pipeline(ctx, kDown, sizeof(kDown), down_) ||
         !make_pipeline(ctx, kSearch, sizeof(kSearch), search_) || !make_pipeline(ctx, kMedian, sizeof(kMedian), median_) ||
-        !make_pipeline(ctx, kSynth, sizeof(kSynth), synth_))
+        !make_pipeline(ctx, kSynth, sizeof(kSynth), synth_) || !make_pipeline(ctx, kTproj, sizeof(kTproj), tproj_) ||
+        !make_pipeline(ctx, kPostReduce, sizeof(kPostReduce), postReduce_) || !make_pipeline(ctx, kPost, sizeof(kPost), post_p_))
         return fail("compute pipeline creation");
 
     VkCommandBuffer cb = ctx.begin_once();
     image_layout(cb, ring_.img, kRing, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                  0, kCS, kRW);
     image_layout(cb, out_.img, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                 kCS, kRW);
+    image_layout(cb, final_.img, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
                  kCS, kRW);
     vkCmdFillBuffer(cb, stats_.buf, 0, VK_WHOLE_SIZE, 0);
     if (!ctx.submit_once(cb)) return fail("initial layout transition");
@@ -216,7 +253,7 @@ bool FrameGenEngine::init(Context& ctx, int width, int height, const afg::Params
 void FrameGenEngine::destroy(Context& ctx) {
     if (!ctx.device) return;
     vkDeviceWaitIdle(ctx.device);
-    for (Pipe* p : {&ingest_, &down_, &search_, &median_, &synth_})
+    for (Pipe* p : {&ingest_, &down_, &search_, &median_, &synth_, &tproj_, &postReduce_, &post_p_})
         if (p->p) vkDestroyPipeline(ctx.device, p->p, nullptr), p->p = VK_NULL_HANDLE;
     if (pool_) vkDestroyDescriptorPool(ctx.device, pool_, nullptr);
     if (layout_) vkDestroyPipelineLayout(ctx.device, layout_, nullptr);
@@ -231,6 +268,8 @@ void FrameGenEngine::destroy(Context& ctx) {
     ctx.destroy_image(ring_);
     ctx.destroy_image(out_);
     ctx.destroy_image(upload_);
+    ctx.destroy_image(final_);
+    ctx.destroy_buffer(post_);
     ctx.destroy_buffer(pyr_);
     ctx.destroy_buffer(flow_);
     ctx.destroy_buffer(stats_);
@@ -282,7 +321,7 @@ void FrameGenEngine::cmd_ingest(VkCommandBuffer cb, VkDescriptorSet src_set, int
     cs_barrier(cb);
 }
 
-void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b, int pair) {
+void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b, int pair, int prevPair) {
     // Earlier submissions may still read this pair's field/stats (synth): WAR.
     barrier(cb, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
             kCS | VK_PIPELINE_STAGE_TRANSFER_BIT, kRW | VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -302,6 +341,24 @@ void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b, int pair) {
     s.mu = p_.mu;
     s.radius = p_.coarse_radius;
     s.lambdaCap = p_.lambda_cap;
+    s.step = 0.5f;
+    s.g0w = gdims_[0].w, s.g0h = gdims_[0].h;
+    s.temporalCap = p_.temporal_cap;
+    const bool temporal = p_.temporal && prevPair >= 0 && prevPair < kPairs && prevPair != pair && n > 1;
+    if (temporal) {  // project the previous pair's motion one interval forward
+        PcTproj t{0, s.g0w, s.g0h, fl(prevPair, 2 * n + 1), fl(pair, 2 * n + 2)};
+        const int cnt = s.g0w * s.g0h;
+        for (int m = 0; m < 3; ++m) {
+            t.mode = m;
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, tproj_.p);
+            vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(t), &t);
+            vkCmdDispatch(cb, uint32_t((cnt + 63) / 64), 1, 1);
+            cs_barrier(cb);
+        }
+        s.temporal = 1;
+        s.prevOff = t.prevOff;
+        s.keyOff = t.keyOff;
+    }
 
     s.mode = 0;
     s.lw = ldims_[c].w, s.lh = ldims_[c].h, s.gw = gdims_[c].w, s.gh = gdims_[c].h;
@@ -312,6 +369,7 @@ void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b, int pair) {
 
     for (int l = c - 1; l >= 0; --l) {
         s.mode = 1;
+        s.level = l;
         s.radius = std::max(1, p_.local_radius);
         s.lw = ldims_[l].w, s.lh = ldims_[l].h, s.gw = gdims_[l].w, s.gh = gdims_[l].h;
         s.offA = pyr(a, l), s.offB = pyr(b, l);
@@ -324,9 +382,18 @@ void FrameGenEngine::cmd_estimate(VkCommandBuffer cb, int a, int b, int pair) {
     s.mode = 2;
     s.lw = ldims_[0].w, s.lh = ldims_[0].h, s.gw = gdims_[0].w, s.gh = gdims_[0].h;
     s.offA = pyr(a, 0), s.offB = pyr(b, 0), s.inOff = fl(pair, 1), s.outOff = fl(pair, 2 * n);
+    s.temporal = 0;
     dispatch(cb, search_, &s, sizeof(s), s.gw, s.gh);
     cs_barrier(cb);
-    median(0, fl(pair, 2 * n), fl(pair, 2 * n + 1), 1);
+    int last = fl(pair, 2 * n);
+    if (p_.qpel) {  // quarter-pixel pass; region 0 (L0 raw search) is free by now
+        s.step = 0.25f;
+        s.inOff = last, s.outOff = fl(pair, 0);
+        dispatch(cb, search_, &s, sizeof(s), s.gw, s.gh);
+        cs_barrier(cb);
+        last = s.outOff;
+    }
+    median(0, last, fl(pair, 2 * n + 1), 1);
 }
 
 void FrameGenEngine::cmd_synth(VkCommandBuffer cb, int a, int b, float t, bool tint, int pair) {
@@ -336,10 +403,91 @@ void FrameGenEngine::cmd_synth(VkCommandBuffer cb, int a, int b, float t, bool t
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set0_, 0, nullptr);
     PcSynth ps{W_, H_, gdims_[0].w, gdims_[0].h, fl(pair, 2 * levels_ + 1), a, b, t,
                p_.kappa, p_.kappa_cap, p_.occ_lo, p_.occ_hi, p_.occ_min_sep, p_.occ_margin, p_.scene_cut, p_.scene_floor, tint ? 1 : 0,
-               pair * kStatsWords, p_.sharp};
+               pair * kStatsWords, p_.sharp, p_.synth_radius};
     dispatch(cb, synth_, &ps, sizeof(ps), W_, H_);
     barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+}
+
+void FrameGenEngine::write_post_descriptors(Context& ctx) {
+    VkDescriptorImageInfo fin{VK_NULL_HANDLE, final_.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorBufferInfo pb{post_.buf, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo outS{sampler_, out_.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[3] = {};
+    for (int i = 0; i < 3; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set0_;
+        w[i].dstBinding = uint32_t(6 + i);
+        w[i].descriptorCount = 1;
+    }
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    w[0].pImageInfo = &fin;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    w[1].pBufferInfo = &pb;
+    w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w[2].pImageInfo = &outS;
+    vkUpdateDescriptorSets(ctx.device, 3, w, 0, nullptr);
+}
+
+bool FrameGenEngine::ensure_final(Context& ctx, int w, int h) {
+    if (w == finalW_ && h == finalH_ && final_.img) return true;
+    vkDeviceWaitIdle(ctx.device);  // the descriptor set may be referenced by pending work
+    ctx.destroy_image(final_);
+    if (!ctx.create_image(w, h, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                          final_))
+        return false;
+    finalW_ = w, finalH_ = h;
+    VkCommandBuffer cb = ctx.begin_once();
+    image_layout(cb, final_.img, 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+                 kCS, kRW);
+    if (!ctx.submit_once(cb)) return false;
+    write_post_descriptors(ctx);
+    return true;
+}
+
+void FrameGenEngine::cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostParams& p) {
+    // Sources were written by compute (ingest/synth); the previous frame's final
+    // image may still be read by the transfer that copied it to the swapchain.
+    barrier(cb, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT, kCS, kRW);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set0_, 0, nullptr);
+    const bool grid = p.needs_grid();
+    const int cells = postGw_ * postGh_;
+    if (grid) {
+        PcPostReduce r{0, W_, H_, srcLayer, postGw_, postGh_, 0, cells, p.bloom_thr};
+        dispatch(cb, postReduce_, &r, sizeof(r), postGw_, postGh_);
+        cs_barrier(cb);
+        r.mode = 1;
+        dispatch(cb, postReduce_, &r, sizeof(r), postGw_, postGh_);
+        cs_barrier(cb);
+    }
+    PcPost pp{W_, H_, finalW_, finalH_, srcLayer, p.upscale, grid ? 1 : 0, postGw_, postGh_, cells,
+              p.sharpen, p.clarity, p.hdr, p.contrast, p.vibrance, p.warmth, p.bloom, p.vignette};
+    dispatch(cb, post_p_, &pp, sizeof(pp), finalW_, finalH_);
+    barrier(cb, kCS, VK_ACCESS_SHADER_WRITE_BIT, kCS | VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+}
+
+bool FrameGenEngine::post(Context& ctx, int srcLayer, const afg::PostParams& p, int dw, int dh, afg::ImageRGBA8& out) {
+    if (!ensure_final(ctx, dw, dh)) return false;
+    VkCommandBuffer cb = ctx.begin_once();
+    cmd_post(cb, srcLayer, p);
+    if (!ctx.submit_once(cb)) return false;
+    Buffer tmp;
+    if (!ctx.create_buffer(VkDeviceSize(dw) * dh * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, tmp))
+        return false;
+    cb = ctx.begin_once();
+    VkBufferImageCopy reg{};
+    reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    reg.imageExtent = {uint32_t(dw), uint32_t(dh), 1};
+    vkCmdCopyImageToBuffer(cb, final_.img, VK_IMAGE_LAYOUT_GENERAL, tmp.buf, 1, &reg);
+    const bool ok = ctx.submit_once(cb);
+    if (ok) {
+        out = afg::ImageRGBA8(dw, dh);
+        std::memcpy(out.px.data(), tmp.mapped, out.px.size());
+    }
+    ctx.destroy_buffer(tmp);
+    return ok;
 }
 
 void FrameGenEngine::cmd_readback_stats(VkCommandBuffer cb, int pair) {
@@ -396,10 +544,10 @@ bool FrameGenEngine::upload(Context& ctx, int slot, const afg::ImageRGBA8& img) 
     return ctx.submit_once(cb);
 }
 
-bool FrameGenEngine::run(Context& ctx, int a, int b, float t, afg::ImageRGBA8& out, bool readback) {
+bool FrameGenEngine::run(Context& ctx, int a, int b, float t, afg::ImageRGBA8& out, bool readback, int pair, int prevPair) {
     VkCommandBuffer cb = ctx.begin_once();
-    cmd_estimate(cb, a, b);
-    cmd_synth(cb, a, b, t);
+    cmd_estimate(cb, a, b, pair, prevPair);
+    cmd_synth(cb, a, b, t, false, pair);
     if (readback) {
         if (!staging_.buf && !ctx.create_buffer(VkDeviceSize(W_) * H_ * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -437,14 +585,14 @@ bool FrameGenEngine::download_output(Context& ctx, afg::ImageRGBA8& out) {
     return ok;
 }
 
-bool FrameGenEngine::download_flow(Context& ctx, afg::FlowField& f) {
+bool FrameGenEngine::download_flow(Context& ctx, afg::FlowField& f, int pair) {
     const int gw = gdims_[0].w, gh = gdims_[0].h;
     Buffer tmp;
     if (!ctx.create_buffer(VkDeviceSize(gw) * gh * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, tmp))
         return false;
     VkCommandBuffer cb = ctx.begin_once();
-    VkBufferCopy bc{VkDeviceSize(fl(0, 2 * levels_ + 1)) * 16, 0, VkDeviceSize(gw) * gh * 16};
+    VkBufferCopy bc{VkDeviceSize(fl(pair, 2 * levels_ + 1)) * 16, 0, VkDeviceSize(gw) * gh * 16};
     vkCmdCopyBuffer(cb, flow_.buf, tmp.buf, 1, &bc);
     const bool ok = ctx.submit_once(cb);
     if (ok) {

@@ -6,7 +6,7 @@ phone, Direct3D 11 compute on PC), and draws them in an overlay that clicks and 
 pass through. It works with Roblox, Minecraft (Java/Bedrock/PojavLauncher), Rocket League,
 Brawl Stars and any other game, and never injects into the game.
 
-* **APK:** [`dist/AeroFrameGen-0.4.0-arm64.apk`](dist/AeroFrameGen-0.4.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
+* **APK:** [`dist/AeroFrameGen-0.5.0-arm64.apk`](dist/AeroFrameGen-0.5.0-arm64.apk) (Android 10+, arm64, Vulkan 1.1)
 * **Windows .exe:** [`dist/AeroFrameGen-0.1.0-win64.exe`](dist/AeroFrameGen-0.1.0-win64.exe) (Windows 10 2004+ / 11, any DX11 GPU incl. integrated)
 * **Design, research and roadmap:** [`docs/PLAN.md`](docs/PLAN.md) (phone), [`docs/PC_PLAN.md`](docs/PC_PLAN.md) (PC)
 
@@ -36,6 +36,33 @@ Brawl Stars and any other game, and never injects into the game.
    at **half** the output rate (60 FPS for 120 Hz) for perfect 2x pacing.
 6. Use the notification to pause/resume (A/B compare) or stop. The stats line shows
    the source fps, output fps and the share of generated frames.
+
+## Hyper Realistic mode (0.5.0, phone)
+
+One switch in the app turns on three groups of extra passes, and each group can also be set on its own:
+
+| Passes | What runs | Measured on test scenes (PSNR vs the true middle frame, higher is better) |
+|---|---|---|
+| **Fast** | classic pipeline, bilinear final samples | cheapest |
+| **Balanced** | classic pipeline (0.4.0 behaviour) | default 34.2 dB · fast object 24.7 · object on still background 26.5 · sub-pixel 46.8 |
+| **Quality** | + quarter-pixel motion refinement, 25 instead of 9 candidate vectors per pixel | 34.3 · 25.1 · 26.7 · **49.7** |
+| **Hyper** | + temporal predictors: the previous pair's motion, projected forward one frame, seeds every search level | 34.2 · **27.5** · **36.8** · **49.7** |
+
+* **Aero SR** upscales from the capture resolution to the screen with a clamped bicubic
+  kernel + contrast-limited sharpening (2x test: 39.4 dB vs 35.8 dB for plain stretching).
+  It is spatial (closer to FSR 1 than to DLSS SR): an overlay has no jittered render history.
+  Pair it with 50 % or 67 % capture to save GPU and keep the picture sharp.
+* **Look**: Natural / Vivid / Cinematic / Hyper-real. Local tone mapping ("HDR look") with an
+  edge-aware local mean (no halos around dark objects on bright sky), clarity, filmic contrast,
+  vibrance, warmth, bloom and vignette, plus Strength and Sharpness sliders and a drag-to-compare
+  preview in the app. It changes contrast and colour; it cannot add detail the game did not draw.
+* With Aero SR or a look on, the overlay also shows (processed) real frames when the game
+  already runs at your refresh rate, so the look stays on all the time.
+
+![Looks and Aero SR on a procedural test scene](docs/looks.png)
+
+The GPU shaders for every pass are checked against the C++ reference: identical motion
+vectors and 99 dB output for the passes, max 1/255 difference for the look and upscaler.
 
 ## Less ghosting / haze
 

@@ -15,6 +15,7 @@ layout(push_constant) uniform PC {
     int debugTint;  // 1: tint generated pixels (visual debugging on device)
     int statsBase;
     int sharp;      // 1: final colours with clamped Catmull-Rom (matches afg::bicubic_rgb)
+    int synthRadius;  // candidate blocks: (2r+1)^2 around the nearest, r = 1 or 2
 } pc;
 
 vec3 fetch_rgb(int s, float x, float y) {
@@ -90,14 +91,15 @@ void main() {
     vec2 top = v00 + (v10 - v00) * fx, bot = v01 + (v11 - v01) * fx;
     vec2 vb = top + (bot - top) * fy;
     int nx = int(floor(gx + 0.5)), ny = int(floor(gy + 0.5));
-    vec2 cand[10];
+    int sr = clamp(pc.synthRadius, 1, 2), sd = 2 * sr + 1, nc = 1 + sd * sd;
+    vec2 cand[26];
     cand[0] = 4.0 * vb;
-    for (int k = 0; k < 9; ++k) cand[k + 1] = 4.0 * flow_at(pc.flowOff, pc.gw, pc.gh, nx + k % 3 - 1, ny + k / 3 - 1).xy;
+    for (int k = 0; k < sd * sd; ++k) cand[k + 1] = 4.0 * flow_at(pc.flowOff, pc.gw, pc.gh, nx + k % sd - sr, ny + k / sd - sr).xy;
 
     float bestScore = 3.4e38, bestErr = 0.0;
     vec3 ba = vec3(0), bb = vec3(0);
     vec2 bestV = cand[0];
-    for (int k = 0; k < 10; ++k) {
+    for (int k = 0; k < nc; ++k) {
         vec2 V = cand[k];
         vec3 a = fetch_rgb(pc.slotA, x - t * V.x, y - t * V.y);
         vec3 b = fetch_rgb(pc.slotB, x + (1.0 - t) * V.x, y + (1.0 - t) * V.y);
@@ -110,7 +112,7 @@ void main() {
     if (w > 0.0) {
         vec2 O = bestV;
         float od = 0.0;
-        for (int k = 0; k < 10; ++k) {
+        for (int k = 0; k < nc; ++k) {
             float d = l1(cand[k], bestV);
             if (d > od) { od = d; O = cand[k]; }
         }

@@ -92,6 +92,7 @@ public class MainActivity extends Activity {
         buildLive();
         buildSetup();
         buildDemo();
+        buildHyper();
         buildSettings();
         buildGames();
         buildAdvanced();
@@ -243,10 +244,137 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- settings
+    // ------------------------------------------------------- hyper realistic
+    private Segmented passesSeg, upscalerSeg, lookSeg;
+    private Switch hyperSwitch;
+    private LookPreview preview;
+    private TextView costLine;
+    private boolean syncing;
+
+    private void buildHyper() {
+        LinearLayout card = Ui.card(this, null, null);
+        card.setBackground(Ui.rounded(Ui.CARD, Ui.dp(this, 20), Ui.VIOLET, Ui.dp(this, 1)));
+        LinearLayout head = Ui.row(this);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView t = Ui.text(this, "HYPER REALISTIC", 18, Ui.CYAN, Ui.BOLD);
+        t.setLetterSpacing(0.08f);
+        titles.addView(t);
+        titles.addView(Ui.text(this, "Every quality pass + Aero SR upscaling + realistic look", 12, Ui.SUB, null));
+        head.addView(titles, Ui.weight(1));
+        hyperSwitch = new Switch(this);
+        styleSwitch(hyperSwitch);
+        hyperSwitch.setChecked(Prefs.hyperRealistic(this));
+        hyperSwitch.setOnCheckedChangeListener((v, on) -> {
+            if (syncing) return;
+            p.edit().putInt(Prefs.PASSES, on ? 3 : 1).putInt(Prefs.UPSCALER, on ? 1 : 0).putInt(Prefs.LOOK, on ? 4 : 0).apply();
+            syncHyper();
+            Engine.applyOptions(this);
+        });
+        head.addView(hyperSwitch);
+        card.addView(head);
+
+        preview = new LookPreview(this);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = Ui.dp(this, 14);
+        card.addView(preview, plp);
+        TextView drag = Ui.text(this, "Drag the line to compare", 11, Ui.DIM, null);
+        drag.setPadding(0, Ui.dp(this, 4), 0, 0);
+        card.addView(drag);
+
+        label(card, "Frame generation passes");
+        passesSeg = new Segmented(this, new String[] {"Fast", "Balanced", "Quality", "Hyper"}, Prefs.passes(this), i -> {
+            p.edit().putInt(Prefs.PASSES, i).apply();
+            syncHyper();
+            Engine.applyOptions(this);
+        });
+        card.addView(passesSeg);
+        label(card, "Upscaling");
+        upscalerSeg = new Segmented(this, new String[] {"Stretch", "Aero SR"}, Prefs.upscaler(this), i -> {
+            p.edit().putInt(Prefs.UPSCALER, i).apply();
+            syncHyper();
+            Engine.applyOptions(this);
+        });
+        card.addView(upscalerSeg);
+        label(card, "Look");
+        lookSeg = new Segmented(this, new String[] {"Off", "Natural", "Vivid", "Cinema", "Hyper"}, Prefs.look(this), i -> {
+            p.edit().putInt(Prefs.LOOK, i).apply();
+            syncHyper();
+            Engine.applyOptions(this);
+        });
+        card.addView(lookSeg);
+        card.addView(slider("Look strength", Prefs.LOOK_STRENGTH, 0, 150, Prefs.lookStrength(this), v -> v + "%"));
+        card.addView(slider("Sharpness", Prefs.SHARPEN, -1, 100, Prefs.sharpen(this), v -> v < 0 ? "Auto" : v + "%"));
+        costLine = Ui.text(this, "", 12, Ui.SUB, null);
+        costLine.setPadding(0, Ui.dp(this, 10), 0, 0);
+        card.addView(costLine);
+        col.addView(card, Ui.cardLp(this));
+        syncHyper();
+    }
+
+    interface Fmt {
+        String f(int v);
+    }
+
+    /** Labelled SeekBar bound to an int preference in [min, max]. */
+    private LinearLayout slider(String title, String key, int min, int max, int value, Fmt fmt) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, Ui.dp(this, 12), 0, 0);
+        LinearLayout r = Ui.row(this);
+        r.addView(Ui.text(this, title, 13, Ui.SUB, Ui.MEDIUM), Ui.weight(1));
+        TextView val = Ui.text(this, fmt.f(value), 13, Ui.CYAN, Ui.MEDIUM);
+        r.addView(val);
+        box.addView(r);
+        SeekBar sb = new SeekBar(this);
+        sb.setMax(max - min);
+        sb.setProgress(value - min);
+        sb.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.CYAN));
+        sb.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar s, int v, boolean user) {
+                val.setText(fmt.f(v + min));
+                if (!user) return;
+                p.edit().putInt(key, v + min).apply();
+                syncHyper();
+            }
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) { Engine.applyOptions(MainActivity.this); }
+        });
+        box.addView(sb);
+        return box;
+    }
+
+    /** Keep the master switch, the segments, the preview and the cost hint in step with the prefs. */
+    private void syncHyper() {
+        if (hyperSwitch == null) return;
+        syncing = true;
+        hyperSwitch.setChecked(Prefs.hyperRealistic(this));
+        passesSeg.select(Prefs.passes(this));
+        upscalerSeg.select(Prefs.upscaler(this));
+        lookSeg.select(Prefs.look(this));
+        syncing = false;
+        preview.update(Prefs.look(this), Prefs.lookStrength(this) / 100f, Prefs.sharpenValue(this));
+        String[] passCost = {"lightest", "standard", "about 2x synth cost", "about 2x synth + temporal motion"};
+        String s = "Passes: " + passCost[Prefs.passes(this)];
+        if (Prefs.upscaler(this) == 1) s += " · Aero SR renders at screen resolution";
+        if (Prefs.look(this) != 0 || Prefs.upscaler(this) == 1)
+            s += " · post passes also apply when the game already matches your refresh rate";
+        costLine.setText(s);
+    }
+
+    private void styleSwitch(Switch s) {
+        s.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        s.setTrackTintList(new android.content.res.ColorStateList(
+                new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}}, new int[] {Ui.CYAN, Ui.DIM}));
+    }
+
+    // ---------------------------------------------------------------- settings
     private void buildSettings() {
-        LinearLayout card = Ui.card(this, "Settings", "Quality and anti-ghosting apply instantly; capture size on next start");
-        label(card, "Capture quality");
-        card.addView(new Segmented(this, new String[] {"Fast", "Balanced", "Sharp"}, Prefs.quality(this),
+        LinearLayout card = Ui.card(this, "Settings", "Apply instantly; capture resolution on next start");
+        label(card, "Capture resolution");
+        card.addView(new Segmented(this, new String[] {"50%", "67%", "100%"}, Prefs.quality(this),
                 i -> p.edit().putInt(Prefs.QUALITY, i).apply()));
         label(card, "Output refresh");
         int[] hz = Prefs.REFRESH_OPTIONS;
@@ -267,7 +395,8 @@ public class MainActivity extends Activity {
             Engine.applyOptions(this);
         }));
         TextView hint = Ui.text(this, "Strong shows one clean frame where fast objects overlap instead of blending "
-                + "two (less haze). Best smoothness: cap the game at half the refresh (60 fps → 120 Hz).", 12, Ui.SUB, null);
+                + "two (less haze). Lower capture resolution + Aero SR = less GPU work, still sharp. Best smoothness: "
+                + "cap the game at half the refresh (60 fps → 120 Hz).", 12, Ui.SUB, null);
         hint.setPadding(0, Ui.dp(this, 10), 0, 0);
         card.addView(hint);
         col.addView(card, Ui.cardLp(this));
@@ -407,9 +536,7 @@ public class MainActivity extends Activity {
         r.addView(t, Ui.weight(1));
         Switch s = new Switch(this);
         s.setChecked(p.getBoolean(key, def));
-        s.setThumbTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
-        s.setTrackTintList(new android.content.res.ColorStateList(
-                new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}}, new int[] {Ui.CYAN, Ui.DIM}));
+        styleSwitch(s);
         s.setOnCheckedChangeListener((v, on) -> {
             p.edit().putBoolean(key, on).apply();
             Engine.applyOptions(this);

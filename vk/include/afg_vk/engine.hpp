@@ -20,6 +20,7 @@
 
 #include "afg/framegen.hpp"
 #include "afg/params.hpp"
+#include "afg/post.hpp"
 #include "afg_vk/context.hpp"
 
 namespace vkx {
@@ -45,8 +46,18 @@ public:
     void free_src_set(Context& ctx, VkDescriptorSet set);
 
     void cmd_ingest(VkCommandBuffer cb, VkDescriptorSet src_set, int slot);
-    void cmd_estimate(VkCommandBuffer cb, int slotA, int slotB, int pair = 0);
+    // prevPair: pair holding the motion that ends at slotA (temporal predictors
+    // when params().temporal is set), or -1.
+    void cmd_estimate(VkCommandBuffer cb, int slotA, int slotB, int pair = 0, int prevPair = -1);
     void cmd_synth(VkCommandBuffer cb, int slotA, int slotB, float t, bool debug_tint = false, int pair = 0);
+    // Post passes (Aero SR upscale + look) from a ring layer, or from `out` when
+    // srcLayer < 0, into final_image() at the size set by ensure_final().
+    void cmd_post(VkCommandBuffer cb, int srcLayer, const afg::PostParams& p);
+    // (Re)creates the post output at w x h. Waits for the device when it changes.
+    bool ensure_final(Context& ctx, int w, int h);
+    VkImage final_image() const { return final_.img; }
+    int final_width() const { return finalW_; }
+    int final_height() const { return finalH_; }
     // Copy a pair's stats to host-visible memory; read after the submit completes.
     void cmd_readback_stats(VkCommandBuffer cb, int pair);
     EstimateStats read_stats(int pair) const;
@@ -63,9 +74,11 @@ public:
 
     // --- Synchronous helpers for desktop tools and tests ---------------------
     bool upload(Context& ctx, int slot, const afg::ImageRGBA8& img);
-    bool run(Context& ctx, int slotA, int slotB, float t, afg::ImageRGBA8& out, bool readback = true);
-    bool download_flow(Context& ctx, afg::FlowField& f);  // final L0 field of pair 0
+    bool run(Context& ctx, int slotA, int slotB, float t, afg::ImageRGBA8& out, bool readback = true, int pair = 0,
+             int prevPair = -1);
+    bool download_flow(Context& ctx, afg::FlowField& f, int pair = 0);  // final L0 field of a pair
     bool download_output(Context& ctx, afg::ImageRGBA8& out);
+    bool post(Context& ctx, int srcLayer, const afg::PostParams& p, int dw, int dh, afg::ImageRGBA8& out);
 
 private:
     struct Pipe {
@@ -77,7 +90,7 @@ private:
     std::vector<int> pyrOff_;   // per level, within one slot
     int pyrSlot_ = 0;           // floats per slot
     int flowTotal_ = 0;         // vec4 entries per pair
-    std::vector<int> flowOff_;  // regions: 2l, 2l+1 per level, then 2n (subpel), 2n+1 (final)
+    std::vector<int> flowOff_;  // regions: 2l, 2l+1 per level, then 2n (subpel), 2n+1 (final), 2n+2 (temporal)
 
     Image ring_, out_, upload_;
     Buffer pyr_, flow_, stats_, statsHost_, staging_;
@@ -86,7 +99,11 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkDescriptorSet set0_ = VK_NULL_HANDLE, uploadSet_ = VK_NULL_HANDLE;
-    Pipe ingest_, down_, search_, median_, synth_;
+    Pipe ingest_, down_, search_, median_, synth_, tproj_, postReduce_, post_p_;
+    Image final_;
+    Buffer post_;
+    int finalW_ = 0, finalH_ = 0, postGw_ = 0, postGh_ = 0;
+    void write_post_descriptors(Context& ctx);
     bool uploadReady_ = false;
 
     bool make_pipeline(Context& ctx, const uint32_t* code, size_t bytes, Pipe& out);

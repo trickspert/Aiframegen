@@ -108,3 +108,29 @@ overlay on One UI, AHB import layout on Adreno 830, real GPU timings, latency.
 | Entire-screen capture picks up our own overlay | Always choose "A single app" in the share dialog | — |
 | Game fps not ~half the display rate | Stats line shows src/out fps | Cap game fps (Roblox/Brawl Stars settings) |
 | Added latency (~1 source frame + capture) | Feel/test | Lower capture scale; future extrapolation mode |
+
+## 4c. Hyper Realistic passes (0.5.0)
+
+Measured with `CpuFrameGen` on the analytic scenes (t = 0.5, PSNR vs ground truth), then
+ported to GLSL and verified for exact parity (`test_vk`, `test_vk_hlsl`).
+
+| Pass | default | fast obj | faster | sub-pixel | 640x360 | still bg | kept? |
+|---|---|---|---|---|---|---|---|
+| classic | 34.21 | 24.73 | 27.40 | 46.79 | 36.19 | 26.45 | |
+| + quarter-pel | 34.20 | 24.70 | 27.29 | **49.68** | 36.20 | 26.50 | Quality |
+| + 5x5 synth candidates | **34.39** | 25.09 | 27.63 | 47.13 | **36.91** | 26.68 | Quality |
+| + temporal predictors | 34.11 | **27.30** | 27.38 | 46.79 | 36.61 | **36.52** | Hyper |
+| + wide "rescue" search | 32.46 | 27.89 | 26.96 | 46.79 | 34.66 | 31.47 | no: -1.5 to -1.8 dB on ordinary scenes, also with temporal (sweep of 12 settings) |
+| Hyper (all kept) | 34.19 | 27.53 | 27.59 | 49.68 | 36.80 | 36.82 | |
+
+Temporal predictors: the previous pair's final field is splatted one interval forward
+(`tproj.comp`, atomicMin on cost<<20|index so GPU == CPU), then both the projected and the
+co-located previous vectors join the parent predictors on every level, with their
+smoothness penalty capped at 0.01 so an object moving unlike its surroundings can keep its
+own motion. Unlike the global `lambda_cap`, only vectors that existed in the previous frame
+get the cap, so occlusion edges are not flooded with spurious matches.
+
+Post passes (`post_reduce.comp`, `post.comp`, `core/src/post.cpp`): 16x16-cell grid of
+mean luma + bloom, 5x5 binomial blur, joint-bilateral upsampling of the mean (sigma 0.1)
+to avoid halos, then clarity / local tone map / S-curve / vibrance / warmth / bloom /
+vignette. Aero SR = clamped Catmull-Rom + contrast-limited 5-tap sharpen.

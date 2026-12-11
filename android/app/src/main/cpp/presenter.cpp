@@ -156,9 +156,36 @@ void Presenter::shutdown() {
     inst_ = VK_NULL_HANDLE;
 }
 
+afg::Params params_for(const Options& o) {
+    afg::Params p = afg::preset_params(o.quality);
+    // Normal = library defaults; strong = measured -0.2..0.4 dB PSNR on test
+    // scenes but no double images where the two frames disagree.
+    if (o.anti_ghost) p.occ_lo = 0.03f, p.occ_hi = 0.10f;
+    return p;
+}
+
+afg::PostParams post_for(const Options& o) {
+    afg::PostParams p = afg::look_preset(o.look, o.upscaler == 1);
+    const float k = std::clamp(o.look_strength, 0.f, 1.5f);
+    p.clarity *= k, p.hdr *= k, p.contrast *= k, p.vibrance *= k, p.warmth *= k, p.bloom *= k, p.vignette *= k;
+    if (o.sharpen >= 0.f) p.sharpen = std::clamp(o.sharpen, 0.f, 1.f);
+    return p;
+}
+
 void Presenter::set_options(const Options& o) {
     std::lock_guard<std::mutex> lk(mu_);
     opt_ = o;
+    eng_.set_params(params_for(o));
+    update_final_size();
+}
+
+void Presenter::update_final_size() {
+    // Aero SR renders straight at the overlay's resolution; otherwise the post
+    // passes run at capture resolution and the blit stretches (cheaper).
+    int w = capW_, h = capH_;
+    if (opt_.upscaler == 1 && swapchain_ && scExtent_.width && scExtent_.height) w = int(scExtent_.width), h = int(scExtent_.height);
+    if (dev_ && (w != eng_.final_width() || h != eng_.final_height()) && !eng_.ensure_final(ctx_, w, h))
+        LOGE("post output %dx%d allocation failed", w, h);
 }
 
 // ------------------------------------------------------------------ input ---
@@ -289,7 +316,13 @@ void Presenter::handle_image() {
                              nullptr, 1, &b);
         eng_.cmd_ingest(cb, im->set, in.slot);
         if (in.estimate) {
-            eng_.cmd_estimate(cb, in.prev_slot, in.slot, in.pair);
+            // Temporal predictors need the pair that ends at this pair's first frame.
+            int prev = -1;
+            if (lastPair_ >= 0 && lastPair_ != in.pair) {
+                const auto& pp = store_.pair(lastPair_);
+                if (pp.valid && pp.slot_b == in.prev_slot) prev = lastPair_;
+            }
+            eng_.cmd_estimate(cb, in.prev_slot, in.slot, in.pair, prev);
             eng_.cmd_readback_stats(cb, in.pair);
         }
         std::swap(b.srcQueueFamilyIndex, b.dstQueueFamilyIndex);
@@ -339,6 +372,7 @@ void Presenter::handle_image() {
     pacer_.set_margin(std::clamp(int64_t(latencyEma_) + 2'000'000, int64_t(2'000'000), int64_t(80'000'000)));
     const uint64_t id = nextId_++;
     store_.commit(id);
+    if (in.estimate) lastPair_ = in.pair;
     if (!pacer_.on_source_frame(id, pts)) {  // timestamp went backwards
         LOGI("non-monotonic capture timestamp: pacing on arrival time");
         useArrivalTime_ = true;
@@ -440,6 +474,7 @@ bool Presenter::create_swapchain(std::string* err) {
         ANativeWindow_setFrameRate(outWin_, opt_.refresh_hz, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
     presentPeriodEma_ = 0;
     lastPresentNs_ = 0;
+    update_final_size();
     LOGI("swapchain %ux%u, %u images, format %d, alpha %d", ext.width, ext.height, ic, int(fmt.format), int(alpha));
     return true;
 }
@@ -473,7 +508,13 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
     // No gain when the panel is not clearly faster than the game (e.g. 60 Hz
     // panel, 60 fps game): show the game directly, without the added latency.
     const bool noHeadroom = pacer_.size() >= 2 && double(pacer_.interval_ns()) < 1.25 * period;
-    if (!opt_.enabled || noHeadroom || rs.kind == afg::Resolved::None) {
+    // Post passes (Aero SR / look) apply to every frame we show, so with them on
+    // the overlay also shows real frames when there is no headroom to generate.
+    const afg::PostParams post = post_for(opt_);
+    const bool usePost = !post.identity();
+    int newestSlot = -1;
+    if (usePost && noHeadroom && store_.newest_id()) newestSlot = store_.slot_of(store_.newest_id());
+    if (!opt_.enabled || (noHeadroom && newestSlot < 0) || rs.kind == afg::Resolved::None) {
         (!opt_.enabled ? c_.paused : noHeadroom ? c_.passthrough : c_.none)++;
         VkClearColorValue clear{};  // fully transparent: the game shows through
         VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -481,16 +522,32 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
     } else {
         VkImage src;
         uint32_t layer;
-        if (rs.kind == afg::Resolved::Generated) {
-            // Normal = library defaults; strong = measured -0.2..0.4 dB PSNR on test
-            // scenes but no double images where the two frames disagree.
-            const afg::Params def;
-            if (opt_.anti_ghost) eng_.set_occlusion(0.03f, 0.10f);
-            else eng_.set_occlusion(def.occ_lo, def.occ_hi);
+        int32_t sw = capW_, sh = capH_;
+        if (noHeadroom) {  // post passes on: show the newest real frame, processed
+            c_.passthrough++;
+            eng_.cmd_post(cb, newestSlot, post);
+            src = eng_.final_image();
+            layer = 0;
+            sw = eng_.final_width(), sh = eng_.final_height();
+        } else if (rs.kind == afg::Resolved::Generated) {
             eng_.cmd_synth(cb, rs.slot_a, rs.slot_b, rs.t, opt_.debug_tint, rs.pair);
             src = eng_.output_image();
             layer = 0;
             c_.generated++;
+            if (usePost) {
+                eng_.cmd_post(cb, -1, post);
+                src = eng_.final_image();
+                sw = eng_.final_width(), sh = eng_.final_height();
+            }
+        } else if (usePost) {
+            eng_.cmd_post(cb, rs.slot_a, post);
+            src = eng_.final_image();
+            layer = 0;
+            sw = eng_.final_width(), sh = eng_.final_height();
+            c_.real++;
+            if (plan.early) c_.early++;
+            if (plan.starved) c_.starved++;
+            if (rs.degraded) c_.degraded++;
         } else {
             src = eng_.ring_image();
             layer = uint32_t(rs.slot_a);
@@ -503,7 +560,7 @@ void Presenter::record_present(VkCommandBuffer cb, uint32_t idx) {
                      VK_ACCESS_TRANSFER_READ_BIT);
         VkImageBlit blit{};
         blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
-        blit.srcOffsets[1] = {capW_, capH_, 1};
+        blit.srcOffsets[1] = {sw, sh, 1};
         blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.dstOffsets[1] = {int32_t(scExtent_.width), int32_t(scExtent_.height), 1};
         vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
@@ -616,7 +673,17 @@ std::string Presenter::stats() const {
                   m.enabled ? "" : "PAUSED - tap Resume in the notification\n", m.game_fps, m.out_fps, m.panel_hz, m.lock,
                   m.gen_pct, m.real_pct, m.pass_pct, m.paused_pct, m.early_pct, m.late_pct, m.miss_pct, m.ingest_ms,
                   m.lag_ms, m.arrival ? " (arrival)" : "", m.dup_per_s);
-    return buf;
+    static const char* kPasses[4] = {"Fast", "Balanced", "Quality", "Hyper"};
+    static const char* kLooks[5] = {"", " | look Natural", " | look Vivid", " | look Cinematic", " | look Hyper-real"};
+    Options o;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        o = opt_;
+    }
+    char mode[96];
+    std::snprintf(mode, sizeof mode, "\npasses %s%s%s", kPasses[std::clamp(o.quality, 0, 3)], o.upscaler ? " | Aero SR" : "",
+                  kLooks[std::clamp(o.look, 0, 4)]);
+    return std::string(buf) + mode;
 }
 
 }  // namespace aero

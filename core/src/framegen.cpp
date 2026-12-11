@@ -102,7 +102,24 @@ FlowField search_coarsest(const Plane& A, const Plane& B, const Params& p) {
     return f;
 }
 
-FlowField refine_level(const Plane& A, const Plane& B, const FlowField& parent, const Params& p) {
+std::vector<uint32_t> project_flow(const FlowField& prev) {
+    std::vector<uint32_t> keys(prev.u.size(), kNoKey);
+    for (int by = 0; by < prev.gh; ++by)
+        for (int bx = 0; bx < prev.gw; ++bx) {
+            const size_t i = size_t(by) * prev.gw + bx;
+            // 2 x half-motion in L0 px = displacement per interval; grid step is 8 L0 px.
+            const int tx = bx + int(std::floor(prev.u[i].x * 0.25f + 0.5f));
+            const int ty = by + int(std::floor(prev.u[i].y * 0.25f + 0.5f));
+            if (tx < 0 || ty < 0 || tx >= prev.gw || ty >= prev.gh) continue;
+            const uint32_t q = std::min(uint32_t(std::max(prev.cost[i], 0.f) * 4096.f), 4095u);
+            uint32_t& k = keys[size_t(ty) * prev.gw + tx];
+            k = std::min(k, (q << 20) | uint32_t(i));
+        }
+    return keys;
+}
+
+FlowField refine_level(const Plane& A, const Plane& B, const FlowField& parent, const Params& p, const TemporalPred* tp,
+                       int level) {
     const Dims g = grid_dims({A.w, A.h});
     FlowField f(g.w, g.h);
     // Predictors: own parent, 4-neighbour parents, then an explicit zero vector
@@ -123,14 +140,34 @@ FlowField refine_level(const Plane& A, const Plane& B, const FlowField& parent, 
             const float predx = median5(px5), predy = median5(py5);
             float best = std::numeric_limits<float>::max(), bestCost = 0;
             int bux = 0, buy = 0;
-            for (int k = 0; k < 6; ++k) {
+            // Temporal predictors (k = 6: previous field here, k = 7: projected).
+            int tcx[2] = {0, 0}, tcy[2] = {0, 0};
+            bool tvalid[2] = {false, false};
+            if (tp && tp->prev) {
+                const FlowField& pf = *tp->prev;
+                const int qx = std::min((bx << level) + ((1 << level) >> 1), pf.gw - 1);
+                const int qy = std::min((by << level) + ((1 << level) >> 1), pf.gh - 1);
+                const float sc = 1.f / float(1 << level);
+                const Vec2 v = pf.at(qx, qy);
+                tcx[0] = int(std::floor(v.x * sc + 0.5f)), tcy[0] = int(std::floor(v.y * sc + 0.5f)), tvalid[0] = true;
+                const uint32_t key = (*tp->keys)[size_t(qy) * pf.gw + qx];
+                if (key != kNoKey) {
+                    const Vec2 w = pf.u[key & 0xFFFFFu];
+                    tcx[1] = int(std::floor(w.x * sc + 0.5f)), tcy[1] = int(std::floor(w.y * sc + 0.5f)), tvalid[1] = true;
+                }
+            }
+            for (int k = 0; k < 8; ++k) {
                 int cx = 0, cy = 0, r = std::max(1, p.local_radius);  // k == 5: search around zero
                 if (k < 5) {
                     const Vec2 c = parent.at(pbx + kPred[k][0], pby + kPred[k][1]);
                     cx = int(2.f * c.x);
                     cy = int(2.f * c.y);
                     r = 1;
+                } else if (k >= 6) {
+                    if (!tvalid[k - 6]) continue;
+                    cx = tcx[k - 6], cy = tcy[k - 6], r = 1;
                 }
+                const float cap = k >= 6 ? std::min(p.lambda_cap, p.temporal_cap) : p.lambda_cap;
                 for (int dy = -r; dy <= r; ++dy)
                     for (int dx = -r; dx <= r; ++dx) {
                         const int ux = cx + dx, uy = cy + dy;
@@ -141,7 +178,7 @@ FlowField refine_level(const Plane& A, const Plane& B, const FlowField& parent, 
                                             (bx + 1) * kBlock + std::abs(ux) <= A.w && (by + 1) * kBlock + std::abs(uy) <= A.h;
                         const float pen = p.lambda * l1(float(ux), float(uy), predx, predy);
                         const float zb = p.mu * float(std::abs(ux) + std::abs(uy));
-                        const float s = cst + (inside ? std::min(pen, p.lambda_cap) : pen) + zb;
+                        const float s = cst + (inside ? std::min(pen, cap) : pen) + zb;
                         if (s < best) {
                             best = s;
                             bestCost = cst;
@@ -156,7 +193,7 @@ FlowField refine_level(const Plane& A, const Plane& B, const FlowField& parent, 
     return f;
 }
 
-FlowField subpixel_refine(const Plane& A, const Plane& B, const FlowField& in, const Params& p) {
+FlowField subpixel_refine(const Plane& A, const Plane& B, const FlowField& in, const Params& p, float step) {
     FlowField f = in;
     for (int by = 0; by < in.gh; ++by)
         for (int bx = 0; bx < in.gw; ++bx) {
@@ -167,9 +204,9 @@ FlowField subpixel_refine(const Plane& A, const Plane& B, const FlowField& in, c
             for (int dy = -1; dy <= 1; ++dy)
                 for (int dx = -1; dx <= 1; ++dx) {
                     if (dx == 0 && dy == 0) continue;
-                    const float ux = c.x + 0.5f * float(dx), uy = c.y + 0.5f * float(dy);
+                    const float ux = c.x + step * float(dx), uy = c.y + step * float(dy);
                     const float cst = block_cost_bilinear(A, B, bx, by, ux, uy);
-                    const float s = cst + p.lambda * 0.5f * float(std::abs(dx) + std::abs(dy));
+                    const float s = cst + p.lambda * step * float(std::abs(dx) + std::abs(dy));
                     if (s < best) {
                         best = s;
                         bestCost = cst;
@@ -277,16 +314,18 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
             // Candidates: smooth (bilinear) vector + 3x3 blocks around the nearest
             // block. Full-res full motion = 4 * L0 half-motion.
             const int nx = int(std::floor(gx + 0.5f)), ny = int(std::floor(gy + 0.5f));
-            Vec2 cand[10];
+            const int sr = std::clamp(p.synth_radius, 1, 2), sd = 2 * sr + 1, nc = 1 + sd * sd;
+            Vec2 cand[26];
             cand[0] = {4.f * vbx, 4.f * vby};
-            for (int k = 0; k < 9; ++k) {
-                const Vec2 v = fl.at(nx + k % 3 - 1, ny + k / 3 - 1);
+            for (int k = 0; k < sd * sd; ++k) {
+                const Vec2 v = fl.at(nx + k % sd - sr, ny + k / sd - sr);
                 cand[k + 1] = {4.f * v.x, 4.f * v.y};
             }
             float bestScore = std::numeric_limits<float>::max(), bestErr = 0;
             RGBf ba, bb;
             Vec2 bestV = cand[0];
-            for (const Vec2& V : cand) {
+            for (int ci = 0; ci < nc; ++ci) {
+                const Vec2& V = cand[ci];
                 const RGBf a = bilinear_rgb(A, float(x) - t * V.x, float(y) - t * V.y);
                 const RGBf b = bilinear_rgb(B, float(x) + (1.f - t) * V.x, float(y) + (1.f - t) * V.y);
                 const float err = rgb_err(a, b);
@@ -308,7 +347,8 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
                 // displaced by O, A's sample is the occluder -> show B's sample.
                 Vec2 O = bestV;
                 float od = 0;
-                for (const Vec2& V : cand) {
+                for (int ci = 0; ci < nc; ++ci) {
+                    const Vec2& V = cand[ci];
                     const float d = l1(V.x, V.y, bestV.x, bestV.y);
                     if (d > od) od = d, O = V;
                 }
@@ -345,16 +385,26 @@ ImageRGBA8 synthesize(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField&
 
 // ---------------------------------------------------------------- wrapper ---
 
-void CpuFrameGen::estimate(const ImageRGBA8& A, const ImageRGBA8& B) {
+void CpuFrameGen::estimate(const ImageRGBA8& A, const ImageRGBA8& B, const FlowField* prev) {
     A_ = &A;
     B_ = &B;
     const int levels = p_.levels > 0 ? p_.levels : auto_levels(A.w, A.h);
     const auto pa = build_pyramid(A, levels);
     const auto pb = build_pyramid(B, levels);
     const int c = levels - 1;
+    const Dims g0 = grid_dims({pa[0].w, pa[0].h});
+    const bool useT = p_.temporal && prev && prev->gw == g0.w && prev->gh == g0.h;
+    std::vector<uint32_t> keys;
+    TemporalPred tp;
+    if (useT) {
+        keys = project_flow(*prev);
+        tp = {prev, &keys};
+    }
     FlowField f = vector_median(pa[c], pb[c], search_coarsest(pa[c], pb[c], p_), p_);
-    for (int l = levels - 2; l >= 0; --l) f = vector_median(pa[l], pb[l], refine_level(pa[l], pb[l], f, p_), p_);
+    for (int l = levels - 2; l >= 0; --l)
+        f = vector_median(pa[l], pb[l], refine_level(pa[l], pb[l], f, p_, useT ? &tp : nullptr, l), p_);
     f = subpixel_refine(pa[0], pb[0], f, p_);
+    if (p_.qpel) f = subpixel_refine(pa[0], pb[0], f, p_, 0.25f);
     flow_ = vector_median(pa[0], pb[0], f, p_);
     mean_cost_ = afg::mean_cost(flow_);
 }

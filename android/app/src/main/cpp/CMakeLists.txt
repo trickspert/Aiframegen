@@ -9,7 +9,7 @@ get_filename_component(AFG_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../.. ABSOL
 include(${AFG_ROOT}/cmake/Shaders.cmake)
 afg_compile_shaders(afg_shaders ${AFG_ROOT}/shaders ${CMAKE_CURRENT_BINARY_DIR}/spv)
 
-add_library(afg_core STATIC ${AFG_ROOT}/core/src/framegen.cpp ${AFG_ROOT}/core/src/pacer.cpp)
+add_library(afg_core STATIC ${AFG_ROOT}/core/src/framegen.cpp ${AFG_ROOT}/core/src/pacer.cpp ${AFG_ROOT}/core/src/post.cpp)
 target_include_directories(afg_core PUBLIC ${AFG_ROOT}/core/include)
 
 add_library(aerofg SHARED

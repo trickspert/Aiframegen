@@ -1,0 +1,116 @@
+#version 450
+// Aero SR upscale + look filter, one output pixel per thread. Mirrors afg::post_process.
+#extension GL_GOOGLE_include_directive : require
+#include "post_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 6, rgba8) uniform writeonly image2D finalImg;
+
+layout(push_constant) uniform PC {
+    int W, H, DW, DH;
+    int srcLayer;
+    int upscale;
+    int grid;            // 1: local mean / bloom grid valid at gridOff
+    int gw, gh, gridOff;
+    float sharpen, clarity, hdr, contrast, vibrance, warmth, bloom, vignette;
+} pc;
+
+vec3 px(int x, int y) { return post_fetch(pc.srcLayer, pc.W, pc.H, x, y); }
+
+vec3 bilinear(float x, float y) {
+    float fx0 = floor(x), fy0 = floor(y);
+    int x0 = int(fx0), y0 = int(fy0);
+    float fx = x - fx0, fy = y - fy0;
+    vec3 a = px(x0, y0), b = px(x0 + 1, y0), c = px(x0, y0 + 1), d = px(x0 + 1, y0 + 1);
+    vec3 top = a + (b - a) * fx, bot = c + (d - c) * fx;
+    return top + (bot - top) * fy;
+}
+
+void crw(float f, out float w[4]) {
+    w[0] = f * (-0.5 + f * (1.0 - 0.5 * f));
+    w[1] = 1.0 + f * f * (-2.5 + 1.5 * f);
+    w[2] = f * (0.5 + f * (2.0 - 1.5 * f));
+    w[3] = f * f * (-0.5 + 0.5 * f);
+}
+
+vec3 bicubic(float x, float y) {
+    float fx0 = floor(x), fy0 = floor(y);
+    int x0 = int(fx0), y0 = int(fy0);
+    float wx[4], wy[4];
+    crw(x - fx0, wx);
+    crw(y - fy0, wy);
+    precise vec3 acc = vec3(0.0);
+    vec3 lo = vec3(1.0), hi = vec3(0.0);
+    for (int j = 0; j < 4; ++j) {
+        precise vec3 row = vec3(0.0);
+        for (int i = 0; i < 4; ++i) {
+            vec3 q = px(x0 - 1 + i, y0 - 1 + j);
+            row += q * wx[i];
+            if ((i == 1 || i == 2) && (j == 1 || j == 2)) {
+                lo = min(lo, q);
+                hi = max(hi, q);
+            }
+        }
+        acc += row * wy[j];
+    }
+    return clamp(acc, lo, hi);
+}
+
+vec4 grid_at(int x, int y) {
+    x = clamp(x, 0, pc.gw - 1);
+    y = clamp(y, 0, pc.gh - 1);
+    return post[pc.gridOff + y * pc.gw + x];
+}
+
+void main() {
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    if (o.x >= pc.DW || o.y >= pc.DH) return;
+    float sx = (float(o.x) + 0.5) * (float(pc.W) / float(pc.DW)) - 0.5;
+    float sy = (float(o.y) + 0.5) * (float(pc.H) / float(pc.DH)) - 0.5;
+    vec3 c = pc.upscale != 0 ? bicubic(sx, sy) : bilinear(sx, sy);
+    if (pc.sharpen > 0.0) {
+        vec3 n = bilinear(sx, sy - 1.0), s = bilinear(sx, sy + 1.0);
+        vec3 e = bilinear(sx + 1.0, sy), w = bilinear(sx - 1.0, sy);
+        vec3 mn = min(c, min(min(n, s), min(e, w))), mx = max(c, max(max(n, s), max(e, w)));
+        c = clamp(c + pc.sharpen * (4.0 * c - n - s - e - w) * 0.25, mn, mx);
+    }
+    vec4 G = vec4(0.0, 0.0, 0.0, 0.5);
+    if (pc.grid != 0) {
+        float gx = (sx + 0.5) / 16.0 - 0.5, gy = (sy + 0.5) / 16.0 - 0.5;
+        float fgx = floor(gx), fgy = floor(gy);
+        int ix = int(fgx), iy = int(fgy);
+        float fx = gx - fgx, fy = gy - fgy;
+        vec4 g00 = grid_at(ix, iy), g10 = grid_at(ix + 1, iy), g01 = grid_at(ix, iy + 1), g11 = grid_at(ix + 1, iy + 1);
+        vec4 top = g00 + (g10 - g00) * fx;
+        vec4 bot = g01 + (g11 - g01) * fx;
+        G = top + (bot - top) * fy;  // bloom: plain bilinear
+        // Local mean: joint-bilateral upsampling (no halos at strong edges).
+        float L = post_lum(c);
+        float wb[4] = float[4]((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
+        float m[4] = float[4](g00.w, g10.w, g01.w, g11.w);
+        float ws = 0.0, acc = 0.0;
+        for (int k = 0; k < 4; ++k) {
+            float d = (m[k] - L) * (1.0 / 0.1);
+            float w = wb[k] * exp(-0.5 * d * d) + 1e-6 * wb[k];
+            ws += w;
+            acc += w * m[k];
+        }
+        G.w = acc / ws;
+    }
+    if (pc.clarity != 0.0) c += vec3(pc.clarity * (post_lum(c) - G.w));
+    if (pc.hdr != 0.0) c *= clamp(1.0 + pc.hdr * (0.5 - G.w), 0.6, 1.6);
+    c = clamp(c, 0.0, 1.0);
+    if (pc.contrast != 0.0) c = c + (c * c * (3.0 - 2.0 * c) - c) * pc.contrast;
+    if (pc.vibrance != 0.0) {
+        float l = post_lum(c);
+        float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+        c = l + (c - l) * (1.0 + pc.vibrance * (1.0 - sat));
+    }
+    if (pc.warmth != 0.0) c *= vec3(1.0 + 0.08 * pc.warmth, 1.0, 1.0 - 0.08 * pc.warmth);
+    if (pc.bloom != 0.0) c += pc.bloom * G.rgb;
+    if (pc.vignette != 0.0) {
+        float u = (float(o.x) + 0.5) / float(pc.DW) * 2.0 - 1.0, v = (float(o.y) + 0.5) / float(pc.DH) * 2.0 - 1.0;
+        c *= 1.0 - pc.vignette * 0.5 * (u * u + v * v);
+    }
+    imageStore(finalImg, o, vec4(clamp(floor(c * 255.0 + 0.5), 0.0, 255.0) * (1.0 / 255.0), 1.0));
+}

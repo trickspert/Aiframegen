@@ -9,6 +9,7 @@
 #include "afg/frame_store.hpp"
 #include "afg/framegen.hpp"
 #include "afg/pacer.hpp"
+#include "afg/post.hpp"
 #include "check.hpp"
 #include "scene.hpp"
 
@@ -140,6 +141,71 @@ TEST(fast_object_moving_against_background) {
     CHECK(psnr(o1, gt, 4) > blend + 2.5);
     CHECK(psnr_region(o2, gt, x0, y0, x1, y1) > 40.0);
     CHECK(psnr(o2, gt, 4) > 27.5);
+}
+
+TEST(hyper_preset_improves_hard_motion) {
+    // Hyper = quarter-pel + 5x5 synth candidates + temporal predictors from the
+    // previous pair. Must not lose on the default scene, must win on hard motion.
+    struct C {
+        const char* name;
+        Scene s;
+        double min_gain;
+    } cases[3];
+    cases[0] = {"default", Scene{}, -0.1};
+    cases[1] = {"fast object", Scene{}, 2.0};
+    cases[1].s.bg_vx = 15, cases[1].s.bg_vy = -7, cases[1].s.fg_vx = -30, cases[1].s.fg_vy = 14;
+    cases[2] = {"still background", Scene{}, 5.0};
+    cases[2].s.bg_vx = 0, cases[2].s.bg_vy = 0, cases[2].s.fg_vx = 20, cases[2].s.fg_vy = 0;
+    for (const C& c : cases) {
+        const auto Z = render(c.s, -1.f), A = render(c.s, 0.f), B = render(c.s, 1.f), gt = render(c.s, 0.5f);
+        CpuFrameGen classic;
+        classic.estimate(A, B);
+        CpuFrameGen hyper(preset_params(3));
+        hyper.estimate(Z, A);
+        const FlowField prev = hyper.flow();
+        hyper.estimate(A, B, &prev);
+        const double a = psnr(classic.generate(0.5f), gt, 4), b = psnr(hyper.generate(0.5f), gt, 4);
+        std::printf("  %-16s classic %.2f dB  hyper %.2f dB\n", c.name, a, b);
+        CHECK(b >= a + c.min_gain);
+    }
+}
+
+TEST(post_off_is_identity) {
+    const ImageRGBA8 a = render(Scene{}, 0.3f);
+    const ImageRGBA8 o = post_process(a, a.w, a.h, look_preset(0, false));
+    CHECK(o.px == a.px);
+}
+
+TEST(aero_sr_beats_bilinear_upscale) {
+    // Render a "native" frame, box-downscale it 2x (what reduced-resolution
+    // capture sees), upscale back and compare with the native frame.
+    Scene s;
+    s.w = 384, s.h = 256;
+    const ImageRGBA8 native = render(s, 0.f);
+    ImageRGBA8 small(s.w / 2, s.h / 2);
+    for (int y = 0; y < small.h; ++y)
+        for (int x = 0; x < small.w; ++x)
+            for (int k = 0; k < 4; ++k)
+                small.at(x, y)[k] = uint8_t((native.at(2 * x, 2 * y)[k] + native.at(2 * x + 1, 2 * y)[k] +
+                                             native.at(2 * x, 2 * y + 1)[k] + native.at(2 * x + 1, 2 * y + 1)[k] + 2) / 4);
+    const double bil = psnr(post_process(small, s.w, s.h, look_preset(0, false)), native, 4);
+    const double sr = psnr(post_process(small, s.w, s.h, look_preset(0, true)), native, 4);
+    std::printf("  2x upscale vs native: bilinear %.2f dB, Aero SR %.2f dB\n", bil, sr);
+    CHECK(sr > bil + 0.5);
+}
+
+TEST(look_presets_change_the_image_but_keep_it_sane) {
+    const ImageRGBA8 a = render(Scene{}, 0.f);
+    for (int look = 1; look <= 4; ++look) {
+        const ImageRGBA8 o = post_process(a, a.w, a.h, look_preset(look, false));
+        double mean_in = 0, mean_out = 0;
+        for (size_t i = 0; i < a.px.size(); i += 4)
+            mean_in += a.px[i] + a.px[i + 1] + a.px[i + 2], mean_out += o.px[i] + o.px[i + 1] + o.px[i + 2];
+        const double d = psnr(o, a);
+        std::printf("  look %d: %.2f dB from source, brightness %+.1f%%\n", look, d, 100.0 * (mean_out / mean_in - 1.0));
+        CHECK(d < 45.0);                                  // visibly different
+        CHECK(std::fabs(mean_out / mean_in - 1.0) < 0.2);  // no wild exposure shift
+    }
 }
 
 TEST(scene_cut_duplicates_nearest_frame) {

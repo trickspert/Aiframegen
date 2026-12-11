@@ -25,6 +25,9 @@ const char kMedianHlsl[] =
 const char kSynthHlsl[] =
 #include "synth.hlsl.inc"
     ;
+const char kTprojHlsl[] =
+#include "tproj.hlsl.inc"
+    ;
 
 // Constant blocks: identical to the Vulkan push constants (vk/src/engine.cpp).
 // All members are 4-byte scalars, so HLSL cbuffer packing equals C layout.
@@ -36,7 +39,12 @@ struct PcDown {
 };
 struct PcSearch {
     int mode, lw, lh, gw, gh, offA, offB, inOff, pgw, pgh, outOff, radius;
-    float lambda, mu, lambdaCap;
+    float lambda, mu, lambdaCap, step;
+    int prevOff, keyOff, g0w, g0h, level, temporal;
+    float temporalCap;
+};
+struct PcTproj {
+    int mode, g0w, g0h, prevOff, keyOff;
 };
 struct PcMedian {
     int lw, lh, gw, gh, offA, offB, inOff, outOff;
@@ -50,6 +58,7 @@ struct PcSynth {
     int debugTint;
     int statsBase;
     int sharp;
+    int synthRadius;
 };
 constexpr UINT kCbBytes = 128;
 static_assert(sizeof(PcSynth) <= kCbBytes && sizeof(PcSearch) <= kCbBytes, "constants exceed buffer");
@@ -177,7 +186,7 @@ bool D3DEngine::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, int width, int
             flowOff_.push_back(flowTotal);
             flowTotal += gdims_[l].w * gdims_[l].h;
         }
-    for (int k = 0; k < 2; ++k) {
+    for (int k = 0; k < 3; ++k) {  // subpel + final + temporal projection (L0 grid)
         flowOff_.push_back(flowTotal);
         flowTotal += gdims_[0].w * gdims_[0].h;
     }
@@ -229,7 +238,8 @@ bool D3DEngine::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, int width, int
 
     if (!make_shader("ingest", kIngestHlsl, cache_dir, ingest_, err) || !make_shader("down", kDownHlsl, cache_dir, down_, err) ||
         !make_shader("search", kSearchHlsl, cache_dir, search_, err) ||
-        !make_shader("median", kMedianHlsl, cache_dir, median_, err) || !make_shader("synth", kSynthHlsl, cache_dir, synth_, err))
+        !make_shader("median", kMedianHlsl, cache_dir, median_, err) || !make_shader("synth", kSynthHlsl, cache_dir, synth_, err) ||
+        !make_shader("tproj", kTprojHlsl, cache_dir, tproj_, err))
         return fail("shader compile");
     const UINT zero[4] = {0, 0, 0, 0};
     ctx_->ClearUnorderedAccessViewUint(statsUav_.Get(), zero);
@@ -243,7 +253,7 @@ void D3DEngine::destroy() {
         ctx_->CSSetUnorderedAccessViews(1, 5, nu, nullptr);
         ctx_->CSSetShaderResources(0, 2, ns);
     }
-    for (Shader* s : {&ingest_, &down_, &search_, &median_, &synth_}) s->cs.Reset();
+    for (Shader* s : {&ingest_, &down_, &search_, &median_, &synth_, &tproj_}) s->cs.Reset();
     ring_.Reset(), out_.Reset(), upload_.Reset();
     ringSrv_.Reset(), outSrv_.Reset(), uploadSrv_.Reset(), ringUav_.Reset(), outUav_.Reset();
     pyr_.Reset(), flow_.Reset(), stats_.Reset(), cb_.Reset();
@@ -289,7 +299,7 @@ void D3DEngine::ingest(ID3D11ShaderResourceView* src, int slot) {
     }
 }
 
-void D3DEngine::estimate(int a, int b, int pair) {
+void D3DEngine::estimate(int a, int b, int pair, int prevPair) {
     const int sb = pair * kStatsWords;
     // Clear this pair's stats words (UpdateSubresource with a box on a raw buffer).
     const uint32_t zeros[kStatsWords] = {};
@@ -306,6 +316,27 @@ void D3DEngine::estimate(int a, int b, int pair) {
     s.mu = p_.mu;
     s.radius = p_.coarse_radius;
     s.lambdaCap = p_.lambda_cap;
+    s.step = 0.5f;
+    s.g0w = gdims_[0].w, s.g0h = gdims_[0].h;
+    s.temporalCap = p_.temporal_cap;
+    if (p_.temporal && prevPair >= 0 && prevPair < kPairs && prevPair != pair && n > 1) {
+        PcTproj t{0, s.g0w, s.g0h, fl(prevPair, 2 * n + 1), fl(pair, 2 * n + 2)};
+        const int cnt = s.g0w * s.g0h;
+        for (int m = 0; m < 3; ++m) {
+            t.mode = m;
+            D3D11_MAPPED_SUBRESOURCE mp;
+            if (SUCCEEDED(ctx_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) {
+                std::memset(mp.pData, 0, kCbBytes);
+                std::memcpy(mp.pData, &t, sizeof t);
+                ctx_->Unmap(cb_.Get(), 0);
+            }
+            ctx_->CSSetShader(tproj_.cs.Get(), nullptr, 0);
+            ctx_->Dispatch(UINT((cnt + 63) / 64), 1, 1);
+        }
+        s.temporal = 1;
+        s.prevOff = t.prevOff;
+        s.keyOff = t.keyOff;
+    }
     s.mode = 0;
     s.lw = ldims_[c].w, s.lh = ldims_[c].h, s.gw = gdims_[c].w, s.gh = gdims_[c].h;
     s.offA = pyr(a, c), s.offB = pyr(b, c), s.outOff = fl(pair, 2 * c);
@@ -313,6 +344,7 @@ void D3DEngine::estimate(int a, int b, int pair) {
     median(c, fl(pair, 2 * c), fl(pair, 2 * c + 1), 0);
     for (int l = c - 1; l >= 0; --l) {
         s.mode = 1;
+        s.level = l;
         s.radius = std::max(1, p_.local_radius);
         s.lw = ldims_[l].w, s.lh = ldims_[l].h, s.gw = gdims_[l].w, s.gh = gdims_[l].h;
         s.offA = pyr(a, l), s.offB = pyr(b, l);
@@ -324,8 +356,16 @@ void D3DEngine::estimate(int a, int b, int pair) {
     s.mode = 2;
     s.lw = ldims_[0].w, s.lh = ldims_[0].h, s.gw = gdims_[0].w, s.gh = gdims_[0].h;
     s.offA = pyr(a, 0), s.offB = pyr(b, 0), s.inOff = fl(pair, 1), s.outOff = fl(pair, 2 * n);
+    s.temporal = 0;
     dispatch(search_, &s, sizeof(s), s.gw, s.gh);
-    median(0, fl(pair, 2 * n), fl(pair, 2 * n + 1), 1);
+    int last = fl(pair, 2 * n);
+    if (p_.qpel) {
+        s.step = 0.25f;
+        s.inOff = last, s.outOff = fl(pair, 0);
+        dispatch(search_, &s, sizeof(s), s.gw, s.gh);
+        last = s.outOff;
+    }
+    median(0, last, fl(pair, 2 * n + 1), 1);
 
     D3D11_BOX sbox{UINT(sb * 4), 0, 0, UINT((sb + kStatsWords) * 4), 1, 1};
     ctx_->CopySubresourceRegion(statsStaging_[pair].Get(), 0, 0, 0, 0, stats_.Get(), 0, &sbox);
@@ -336,7 +376,7 @@ void D3DEngine::synth(int a, int b, float t, bool tint, int pair) {
     bind(false, nullptr);
     PcSynth ps{W_, H_, gdims_[0].w, gdims_[0].h, fl(pair, 2 * levels_ + 1), a, b, t,
                p_.kappa, p_.kappa_cap, p_.occ_lo, p_.occ_hi, p_.occ_min_sep, p_.occ_margin, p_.scene_cut, p_.scene_floor,
-               tint ? 1 : 0, pair * kStatsWords, p_.sharp};
+               tint ? 1 : 0, pair * kStatsWords, p_.sharp, p_.synth_radius};
     dispatch(synth_, &ps, sizeof(ps), W_, H_);
     // Release the UAV so the presenter can sample `out`.
     ID3D11UnorderedAccessView* nu[5] = {};

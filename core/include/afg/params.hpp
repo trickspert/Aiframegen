@@ -28,7 +28,29 @@ struct Params {
     float scene_cut = 0.35f;     // scene_score above which we duplicate instead of blend
     float scene_floor = 0.015f;  // ...and mean SAD must exceed this (static grain is not a cut)
     int sharp = 1;               // synth: final colours with clamped Catmull-Rom instead of bilinear
+
+    // --- Quality passes ("Hyper" frame generation). Defaults = classic pipeline. ---
+    int temporal = 0;             // previous pair's motion (as-is and projected forward one
+                                  // interval) as extra predictors on every refinement level
+    float temporal_cap = 0.01f;   // smoothness penalty cap for those temporal predictors
+    int qpel = 0;                 // extra quarter-pixel refinement after the half-pixel pass
+    int synth_radius = 1;         // synth candidates: bilinear + (2r+1)^2 nearest blocks (r = 1 or 2)
 };
+
+// Named presets for the UI: 0 Fast, 1 Balanced (classic), 2 Quality, 3 Hyper.
+inline Params preset_params(int quality_level) {
+    Params p;
+    if (quality_level <= 0) p.sharp = 0;  // Fast: bilinear final samples (cheaper synth)
+    if (quality_level >= 2) {  // Quality
+        p.qpel = 1;
+        p.synth_radius = 2;
+    }
+    if (quality_level >= 3) p.temporal = 1;  // Hyper
+    // (A wide "rescue" search for badly matched blocks was measured too: +3 dB on a
+    // fast object but -1 to -1.8 dB on ordinary scenes, with or without temporal
+    // predictors, so it is not part of any preset.)
+    return p;
+}
 
 // Level dimensions. L0 is half the input resolution.
 struct Dims {

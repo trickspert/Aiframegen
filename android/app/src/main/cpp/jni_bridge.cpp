@@ -3,6 +3,8 @@
 #include <android/native_window_jni.h>
 #include <jni.h>
 
+#include <vector>
+
 #include <memory>
 #include <mutex>
 #include <string>
@@ -47,13 +49,40 @@ jboolean nSetOutput(JNIEnv* env, jclass, jlong h, jobject surface) {
     return JNI_TRUE;
 }
 
-void nSetOptions(JNIEnv*, jclass, jlong h, jboolean enabled, jboolean tint, jfloat hz, jint antiGhost) {
+jintArray nPostPreview(JNIEnv* env, jclass, jintArray argb, jint w, jint h, jint look, jint upscaler, jfloat strength,
+                       jfloat sharpen) {
+    if (!argb || w <= 0 || h <= 0 || env->GetArrayLength(argb) < w * h) return nullptr;
+    afg::ImageRGBA8 img(w, h);
+    std::vector<jint> px(size_t(w) * h);
+    env->GetIntArrayRegion(argb, 0, w * h, px.data());
+    for (size_t i = 0; i < px.size(); ++i) {
+        const uint32_t c = uint32_t(px[i]);
+        img.px[4 * i] = uint8_t(c >> 16), img.px[4 * i + 1] = uint8_t(c >> 8), img.px[4 * i + 2] = uint8_t(c),
+        img.px[4 * i + 3] = 255;
+    }
+    aero::Options o;
+    o.look = look, o.upscaler = upscaler, o.look_strength = strength, o.sharpen = sharpen;
+    const afg::ImageRGBA8 out = afg::post_process(img, w, h, aero::post_for(o));
+    for (size_t i = 0; i < px.size(); ++i)
+        px[i] = jint(0xFF000000u | uint32_t(out.px[4 * i]) << 16 | uint32_t(out.px[4 * i + 1]) << 8 | out.px[4 * i + 2]);
+    jintArray res = env->NewIntArray(w * h);
+    env->SetIntArrayRegion(res, 0, w * h, px.data());
+    return res;
+}
+
+void nSetOptions(JNIEnv*, jclass, jlong h, jboolean enabled, jboolean tint, jfloat hz, jint antiGhost, jint quality,
+                 jint upscaler, jint look, jfloat strength, jfloat sharpen) {
     if (!h) return;
     aero::Options o;
     o.enabled = enabled;
     o.debug_tint = tint;
     o.refresh_hz = hz;
     o.anti_ghost = antiGhost;
+    o.quality = quality;
+    o.upscaler = upscaler;
+    o.look = look;
+    o.look_strength = strength;
+    o.sharpen = sharpen;
     P(h)->set_options(o);
 }
 
@@ -88,7 +117,8 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         {"nativeCreate", "(II)J", reinterpret_cast<void*>(nCreate)},
         {"nativeInputSurface", "(J)Landroid/view/Surface;", reinterpret_cast<void*>(nInputSurface)},
         {"nativeSetOutput", "(JLandroid/view/Surface;)Z", reinterpret_cast<void*>(nSetOutput)},
-        {"nativeSetOptions", "(JZZFI)V", reinterpret_cast<void*>(nSetOptions)},
+        {"nativePostPreview", "([IIIIIFF)[I", reinterpret_cast<void*>(nPostPreview)},
+        {"nativeSetOptions", "(JZZFIIIIFF)V", reinterpret_cast<void*>(nSetOptions)},
         {"nativeStats", "(J)Ljava/lang/String;", reinterpret_cast<void*>(nStats)},
         {"nativeMetrics", "(J)[F", reinterpret_cast<void*>(nMetrics)},
         {"nativeDestroy", "(J)V", reinterpret_cast<void*>(nDestroy)},

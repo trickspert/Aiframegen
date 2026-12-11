@@ -22,6 +22,7 @@
 
 #include "afg/frame_store.hpp"
 #include "afg/pacer.hpp"
+#include "afg/post.hpp"
 #include "afg_vk/context.hpp"
 #include "afg_vk/engine.hpp"
 
@@ -32,7 +33,16 @@ struct Options {
     bool debug_tint = false; // magenta tint on generated pixels
     float refresh_hz = 120.f;
     int anti_ghost = 0;      // 0 normal, 1 strong (show one frame instead of blending earlier)
+    int quality = 1;         // frame generation passes: 0 fast, 1 balanced, 2 quality, 3 hyper
+    int upscaler = 0;        // 0 bilinear stretch, 1 Aero SR (to the screen's resolution)
+    int look = 0;            // 0 off, 1 natural, 2 vivid, 3 cinematic, 4 hyper-real
+    float look_strength = 1.f;  // scales every look effect (0..1.5)
+    float sharpen = -1.f;       // <0: preset value, else 0..1
 };
+
+// Engine parameters and post-pass settings for a set of options.
+afg::Params params_for(const Options& o);
+afg::PostParams post_for(const Options& o);
 
 // Rates over the interval since the caller's previous call (each caller keeps its own state).
 struct Metrics {
@@ -86,6 +96,7 @@ private:
     void destroy_swapchain();
     void render_loop();
     void record_present(VkCommandBuffer cb, uint32_t imageIndex);
+    void update_final_size();  // post output: screen size with Aero SR, capture size otherwise
 
     // Vulkan
     VkInstance inst_ = VK_NULL_HANDLE;
@@ -114,6 +125,7 @@ private:
     double latencyEma_ = 0;   // capture timestamp -> frame usable, ns
     double tsOffsetEma_ = 0;  // arrival - capture timestamp, ns (diagnostics + timebase check)
     bool useArrivalTime_ = false;
+    int lastPair_ = -1;            // pair of the newest committed estimate (temporal predictors)
     double presentPeriodEma_ = 0;  // measured refresh period of the output, ns
     int64_t lastPresentNs_ = 0;
     Options opt_;
