@@ -75,6 +75,7 @@ def main():
     ap.add_argument("--w_struct", type=float, default=0.5)
     ap.add_argument("--w_color", type=float, default=0.4)
     ap.add_argument("--w_tv", type=float, default=0.02)
+    ap.add_argument("--w_chroma", type=float, default=0.0, help="low-pass chroma anchor (keeps the game's hues)")
     a = ap.parse_args()
     random.seed(0)
     torch.manual_seed(0)
@@ -112,9 +113,11 @@ def main():
         hx, hy = grads(lum(x))
         struct = (gx - hx).abs().mean() + (gy - hy).abs().mean()
         color = (F.avg_pool2d(out, 8) - F.avg_pool2d(x, 8)).abs().mean()
+        po, px = F.avg_pool2d(out, 8), F.avg_pool2d(x, 8)
+        chroma = ((po - lum(po)) - (px - lum(px))).abs().mean()
         tv = sum((t.abs().mean() for t in (gr[:, :, 1:] - gr[:, :, :-1], gr[:, :, :, 1:] - gr[:, :, :, :-1],
                                              gr[..., 1:] - gr[..., :-1])))
-        lg = adv + a.w_struct * struct + a.w_color * color + a.w_tv * tv
+        lg = adv + a.w_struct * struct + a.w_color * color + a.w_tv * tv + a.w_chroma * chroma
         og.zero_grad()
         lg.backward()
         og.step()
